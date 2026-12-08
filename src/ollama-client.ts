@@ -50,6 +50,19 @@ function headersFor(
 }
 
 /**
+ * The server answered, with a status that isn't a success. Anything else a
+ * request throws (connection refused, timeout) means no answer came back.
+ */
+export class OllamaHttpError extends Error {
+	constructor(
+		message: string,
+		readonly status: number,
+	) {
+		super(message);
+	}
+}
+
+/**
  * A metadata request: bounded by a timeout, a non-2xx thrown as the described
  * error, the JSON body returned. `body` makes it a POST.
  */
@@ -67,12 +80,13 @@ async function requestJson<T>(
 	});
 	if (!res.ok) {
 		const text = await res.text().catch(() => "");
-		throw new Error(
+		throw new OllamaHttpError(
 			describeOllamaError(text, {
 				endpoint: path,
 				status: res.status,
 				apiKeySent: Boolean(target.apiKey),
 			}),
+			res.status,
 		);
 	}
 	return (await res.json()) as T;

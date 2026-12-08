@@ -147,6 +147,20 @@ describe("/ollama-status", () => {
 		expect(text).toMatch(/gemma4:26b .*\]$/m);
 	});
 
+	it("says when the list is limited by discover", async () => {
+		stubServer(async () => Response.json({ models: [{ name: "gemma4:26b" }, { name: "qwen3:8b" }] }));
+
+		const limited = await command("ollama-status", [gemma], {}, {
+			modelConfig: { models: {}, servers: {}, discover: ["gemma4:26b"] },
+		})();
+		const unlimited = await statusCommand([gemma])();
+
+		expect(limited.text).toContain(
+			"1 model(s) registered (only the ones named by discover in pi-ollama.json)",
+		);
+		expect(unlimited.text).not.toContain("discover");
+	});
+
 	it("reports an error when there's no Ollama to talk to", async () => {
 		stubServer(async () => {
 			throw new TypeError("fetch failed");

@@ -53,6 +53,11 @@ export interface ModelConfigFile {
 	models: Record<string, ModelSettings>;
 	/** Named servers, by name. Null-prototype map. */
 	servers: Record<string, ServerEntry>;
+	/**
+	 * The models to look up at load, instead of everything the default server
+	 * has (discovery.ts). Never empty. Absent = discover them all.
+	 */
+	discover?: string[];
 }
 
 export function emptyModelConfig(): ModelConfigFile {
@@ -239,7 +244,29 @@ function validateServers(raw: unknown, issues: ConfigIssue[]): Record<string, Se
 }
 
 /**
- * Validate the `servers` and `models` blocks of the parsed config file.
+ * The `discover` list, or undefined when it is absent or can't be used. A
+ * list that can't be used is dropped whole: half of one would quietly hide
+ * models, where discovering everything hides none.
+ */
+function validateDiscover(raw: unknown, issues: ConfigIssue[]): string[] | undefined {
+	if (raw === undefined) return undefined;
+	const drop = (reason: string) => {
+		issues.push({
+			severity: "error",
+			path: "discover",
+			message: `= ${show(raw)} ${reason} - ignored, every model is discovered`,
+		});
+		return undefined;
+	};
+	if (!Array.isArray(raw) || !raw.every((v) => typeof v === "string" && v.trim() !== "")) {
+		return drop('must be a list of model names like ["gemma4:12b"]');
+	}
+	if (raw.length === 0) return drop("names no models");
+	return [...new Set((raw as string[]).map((name) => name.trim()))];
+}
+
+/**
+ * Validate the `discover`, `servers` and `models` settings of the parsed config file.
  * Invalid values are dropped and reported as errors, so they fall through to
  * the global setting or the default server; unknown keys are warnings. The
  * file's other keys belong to settings.ts.
@@ -249,6 +276,8 @@ export function loadModelConfig(raw: unknown): { config: ModelConfigFile; issues
 	const config = emptyModelConfig();
 	if (!isObject(raw)) return { config, issues };
 
+	const discover = validateDiscover(raw.discover, issues);
+	if (discover) config.discover = discover;
 	config.servers = validateServers(raw.servers, issues);
 
 	if (raw.models === undefined) return { config, issues };

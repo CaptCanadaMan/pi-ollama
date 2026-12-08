@@ -106,8 +106,12 @@ export function registerCommands(
 			try {
 				await listModels(settings);
 				const registered = getModels();
+				// With `discover` set the server may well have more than is listed here.
+				const limited = settings.modelConfig?.discover
+					? " (only the ones named by discover in pi-ollama.json)"
+					: "";
 				lines.push(
-					`✓ Ollama reachable — ${registered.length} model(s) registered`,
+					`✓ Ollama reachable — ${registered.length} model(s) registered${limited}`,
 				);
 				for (const m of registered) lines.push(`  ${formatModelRow(m)}`);
 			} catch (e) {

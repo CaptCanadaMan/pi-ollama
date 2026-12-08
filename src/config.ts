@@ -42,6 +42,8 @@ export interface PersistedConfig {
 	warm?: boolean;
 	/** What happens to a used model after the user leaves it (Unload on Swap or Exit in /ollama-preload): 0, a duration or "keep". Absent = unload at once. */
 	releaseAfter?: string | number;
+	/** The models to discover instead of all of them. Hand-edited; validated by model-config.ts. */
+	discover?: unknown;
 	/** Per-model settings, keyed by exact model id. Hand-edited; validated by model-config.ts. */
 	models?: unknown;
 }

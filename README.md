@@ -111,7 +111,7 @@ Switch to one of the discovered models and use pi normally.
 | Command | Description |
 |---|---|
 | `/ollama-status` | Show the Ollama base URL, settings, registered models with capability flags, and currently loaded models. |
-| `/ollama-refresh` | Re-discover models from `/api/tags` + `/api/show` and re-register the provider. Useful after `ollama pull <model>`. |
+| `/ollama-refresh` | Re-discover models from `/api/tags` + `/api/show` and re-register the provider. Useful after `ollama pull <model>`. With [`discover`](#only-the-models-you-name) set, it looks up only the named models. |
 | `/ollama-info [model-id]` | Show capability details for a model. Omit the argument to pick from a list of currently registered models. |
 | `/ollama-context` | Set the context length (`num_ctx`) pi-ollama sends to `/api/chat`. Picker with common presets + custom input. Persists across pi launches. |
 | `/ollama-preload` | Model loading settings in one menu: Preload on Select, Idle Timeout, and Unload on Swap or Exit (see [Model loading](#model-loading)). Global and persistent. Replaces `/ollama-keep-alive` and `/ollama-warm-up`. |
@@ -368,6 +368,26 @@ The pinned model shows up in pi's model list next to your local ones, and its re
 - `OLLAMA_API_KEY` is never sent to a named server. It belongs to the default server it was approved for.
 - If a named server can't be reached at startup, pi says so and uses what it last knew about that model. If your main server is the one that's down, the pinned models still load.
 
+### Only the models you name
+
+When pi starts, pi-ollama normally asks Ollama for its whole model list and then for the details of every model on it. That's what you want when you pick models from pi's list. If you already know which ones you're going to use - a program that starts pi with one known model, say, or a server with dozens pulled - you can name them, and only those are looked up:
+
+```json
+{
+  "discover": ["gemma4:12b"]
+}
+```
+
+- With `discover` set, the full listing is skipped. Each named model gets one `/api/show` request and pi is offered those models and nothing else, so startup costs one request per name however many models the server has.
+- The names are exact ids, tag included, as `ollama list` shows them.
+- A name the server doesn't have, or one that isn't a chat model, is reported when pi starts and isn't registered. Nothing is guessed for it.
+- If Ollama can't be reached, the named models are taken from the last list pi-ollama saved, as the full list would be.
+- Models pinned to a named server are still registered. They're named in the file already, so they don't need to be in `discover` as well.
+- `/ollama-refresh` looks up the same names again, and `/ollama-status` says when the list is limited this way. A model you pull later has to be added to `discover` before pi sees it.
+- A `discover` that isn't a list of names, or is an empty list, is reported and ignored, and every model is discovered.
+
+Leave `discover` out and nothing changes: every model the server has is discovered, as before. It works the same in a terminal and over RPC.
+
 The file is checked when pi starts. A value that doesn't make sense is left out and pi tells you which one and why, so a typo doesn't quietly do nothing. If the file can't be read at all (a stray comma is the usual cause), pi-ollama runs on its defaults and the slash commands refuse to save until you fix it, so they can't overwrite what you wrote.
 
 Two things you might look for here live elsewhere. A per-model context window or output limit goes in pi's own `models.json`, which already handles it for extension models:
@@ -421,6 +441,8 @@ On extension load, the provider:
 4. Caches the result in `~/.pi/agent/cache/pi-ollama-models.json` for the next startup.
 
 If Ollama can't be reached at startup, the cached list is used instead. Run `/ollama-refresh` once it's available, or let pi start it for you.
+
+If you only use a few of the models on the server, [`discover`](#only-the-models-you-name) in the config file skips step 1's listing and looks up just the ones you name.
 
 ## Thinking control
 

@@ -13,6 +13,7 @@ import { errorText } from "./errors.js";
 import { type ConfigIssue, type ModelConfigFile, serverUrlFor } from "./model-config.js";
 import {
 	listModels,
+	OllamaHttpError,
 	type OllamaTarget,
 	type RequestOptions,
 	showModel,
@@ -90,6 +91,66 @@ async function describeModel(
 	}
 }
 
+/**
+ * Only the models `discover` names (forge #15): one /api/show each and no
+ * /api/tags, so a caller that knows its model doesn't pay for the whole list.
+ *
+ * A name someone typed gets no benefit of the doubt, unlike one /api/tags
+ * listed: if the server says it has no such model, or it can't chat, that is
+ * reported and nothing is registered under it. A lookup that fails some other
+ * way on a server that is otherwise answering uses the cached entry, if any.
+ *
+ * Rejects only when the server gave no usable answer for any of the names
+ * (down, timing out, refusing the key) - the caller then falls back to the
+ * cache, as it does when /api/tags fails.
+ */
+async function discoverNamed(
+	target: OllamaTarget,
+	names: string[],
+	cached: DiscoveredModel[],
+	options: RequestOptions,
+): Promise<{ models: DiscoveredModel[]; issues: ConfigIssue[] }> {
+	type Lookup = { model: DiscoveredModel } | { problem: string } | { error: unknown };
+	const lookups = await Promise.all(
+		names.map(async (id): Promise<Lookup> => {
+			try {
+				const show = await showModel(target, id, options);
+				if (!canChat(show)) return { problem: `which is not a chat model on ${target.baseUrl}` };
+				return { model: fromShow(id, show) };
+			} catch (error) {
+				if (error instanceof OllamaHttpError && error.status === 404) {
+					return { problem: `which ${target.baseUrl} doesn't have` };
+				}
+				return { error };
+			}
+		}),
+	);
+
+	const failed = lookups.find((l): l is { error: unknown } => "error" in l);
+	if (failed && lookups.every((l) => "error" in l)) throw failed.error;
+
+	const models: DiscoveredModel[] = [];
+	const issues: ConfigIssue[] = [];
+	const issue = (id: string, message: string) =>
+		issues.push({ severity: "warning", path: "discover", message: `names ${JSON.stringify(id)}, ${message}` });
+	lookups.forEach((lookup, i) => {
+		const id = names[i] as string;
+		if ("model" in lookup) {
+			models.push(lookup.model);
+		} else if ("problem" in lookup) {
+			issue(id, `${lookup.problem} - not registered`);
+		} else {
+			const fallback = cached.find((m) => m.id === id && !m.baseUrl);
+			if (fallback) models.push(fallback);
+			issue(
+				id,
+				`but its lookup on ${target.baseUrl} failed (${errorText(lookup.error)}) - ${fallback ? "using the cached entry" : "not registered"}`,
+			);
+		}
+	});
+	return { models, issues };
+}
+
 /** The model as pi should see it, from its /api/show response. */
 function fromShow(id: string, show: OllamaShowResponse, baseUrl?: string): DiscoveredModel {
 	const caps = inferCapabilities(id, show);
@@ -157,6 +218,10 @@ export async function discoverPinned(
  * and `defaultError` says why - the pinned servers are still asked, since
  * they may well be up. Cached entries for named servers are only ever reused
  * by discoverPinned, for a server that is still configured.
+ *
+ * With `discover` set in the config, the default server's part is only the
+ * models it names (discoverNamed), and so is the cached stand-in. A named
+ * model that is pinned to another server is left to discoverPinned.
  */
 export async function discoverAll(
 	target: OllamaTarget,
@@ -164,16 +229,18 @@ export async function discoverAll(
 	cached: DiscoveredModel[],
 	options: RequestOptions = {},
 ): Promise<{ models: DiscoveredModel[]; issues: ConfigIssue[]; defaultError?: unknown }> {
+	const named = config.discover?.filter((id) => !serverUrlFor(config, id));
+	const cachedDefault = cached.filter((m) => !m.baseUrl && (!named || named.includes(m.id)));
+	const live: Promise<{ models: DiscoveredModel[]; issues?: ConfigIssue[] }> = named
+		? discoverNamed(target, named, cached, options)
+		: discoverModels(target, options).then((models) => ({ models }));
 	const [fromDefault, pinned] = await Promise.all([
-		discoverModels(target, options).then(
-			(models) => ({ models }),
-			(error: unknown) => ({ models: cached.filter((m) => !m.baseUrl), error }),
-		),
+		live.catch((error: unknown) => ({ models: cachedDefault, error })),
 		discoverPinned(config, cached, options),
 	]);
 	return {
 		models: mergePinned(fromDefault.models, pinned.models),
-		issues: pinned.issues,
+		issues: [...(("issues" in fromDefault && fromDefault.issues) || []), ...pinned.issues],
 		..."error" in fromDefault && { defaultError: fromDefault.error },
 	};
 }
