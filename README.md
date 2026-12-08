@@ -181,7 +181,7 @@ If pi starts and nothing is listening at a local `OLLAMA_HOST` (localhost, `127.
 - **macOS:** it opens the Ollama app hidden, the same way Ollama's own CLI does. You get the menu-bar icon and no window. Quit it from that icon when you're done.
 - **Linux:** it starts `ollama serve` in the background and tells you its PID, so `kill <pid>` stops it. The prompt also mentions the manual routes: `ollama serve` in another terminal, or `sudo systemctl start ollama`.
 
-The choices are Start Ollama now, Always start it automatically, Not now, and Never ask again. Always and Never are remembered in `~/.pi/agent/pi-ollama.json`; delete the `"autostart"` line there to be asked again. In headless modes (rpc, print) it only starts Ollama if you've chosen Always. After a launch, `/ollama-status` repeats how to stop it.
+The choices are Start Ollama now, Always start it automatically, Not now, and Never ask again. Always and Never are remembered in `~/.pi/agent/pi-ollama.json`; delete the `"autostart"` line there to be asked again. The question is only asked in a terminal. In print and json modes, or when another program drives pi over RPC, it only starts Ollama if you've chosen Always - see [RPC mode](#when-another-program-drives-pi-rpc-mode). After a launch, `/ollama-status` repeats how to stop it.
 
 It never offers when Ollama is on another machine, or when a server is there but not answering, since a second one couldn't share its port.
 
@@ -396,7 +396,7 @@ If you've moved pi's agent directory with `PI_CODING_AGENT_DIR`, the config file
 
 A plain local Ollama doesn't need a key. This is for an Ollama behind a proxy that checks a bearer token, say a home server you reach over a tailnet or VPN. Set `OLLAMA_API_KEY` and pi-ollama sends it as `Authorization: Bearer <key>` on every request to `OLLAMA_HOST`, and nowhere else. A model pointed at a different server never gets it.
 
-The first time pi starts with a key it hasn't seen for that host, it asks before sending it. The approval stores the host and a fingerprint of the key, never the key itself, so a new host or a new key asks again. Headless modes never send an unapproved key. `/ollama-status` shows whether the key is approved, and never shows the key.
+The first time pi starts with a key it hasn't seen for that host, it asks before sending it. The approval stores the host and a fingerprint of the key, never the key itself, so a new host or a new key asks again. It only asks in a terminal, and without one an unapproved key is never sent; over RPC you get a notification saying so. `/ollama-status` shows whether the key is approved, and never shows the key.
 
 To set it up:
 
