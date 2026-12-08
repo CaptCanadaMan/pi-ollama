@@ -287,7 +287,12 @@ describe("warming the prompt, not just the weights", () => {
 	const thinker = { ...gemma, reasoning: true };
 
 	/** Warm-up wired to a pi that can report its system prompt, tools and thinking level. */
-	function promptSetup(thinkingLevel = "off", activeTools = ["read", "bash"]) {
+	function promptSetup(
+		thinkingLevel = "off",
+		activeTools = ["read", "bash"],
+		/** What pi's context says about its run mode: `mode`, `hasUI`. */
+		runMode: { mode?: string; hasUI?: boolean } = {},
+	) {
 		const handlers = new Map<string, Handler>();
 		const pi = {
 			on: (event: string, handler: Handler) => handlers.set(event, handler),
@@ -301,6 +306,7 @@ describe("warming the prompt, not just the weights", () => {
 			thinkingLevel,
 			getSystemPrompt: () => SYSTEM,
 			ui: { setStatus },
+			...runMode,
 		});
 		return {
 			setStatus,
@@ -411,6 +417,97 @@ describe("warming the prompt, not just the weights", () => {
 			await vi.advanceTimersByTimeAsync(5_000);
 
 			expect(setStatus.mock.calls.length).toBe(callsAtEnd);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	// forge #14: over RPC every setStatus is a request to the driving program,
+	// so a spinner ticking four times a second is noise there.
+	it("over RPC, says it once when the warm-up starts and clears it once when it ends", async () => {
+		vi.useFakeTimers();
+		try {
+			let finish!: () => void;
+			stubOllama(
+				new Promise<void>((resolve) => {
+					finish = resolve;
+				}),
+			);
+			const { sessionStart, setStatus } = promptSetup("off", undefined, {
+				mode: "rpc",
+				hasUI: true,
+			});
+
+			sessionStart(gemma);
+			await vi.advanceTimersByTimeAsync(5_000);
+			expect(setStatus.mock.calls).toEqual([
+				["ollama-warm", "warming gemma4:26b · reading pi's prompt"],
+			]);
+			finish();
+			await vi.advanceTimersByTimeAsync(5_000);
+
+			expect(setStatus.mock.calls).toEqual([
+				["ollama-warm", "warming gemma4:26b · reading pi's prompt"],
+				["ollama-warm", undefined],
+			]);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it.each([
+		["pi's terminal UI", { mode: "tui", hasUI: true }],
+		["an older pi that reports no mode", { hasUI: true }],
+	])("in %s, the spinner and seconds tick as before", async (_name, runMode) => {
+		vi.useFakeTimers();
+		try {
+			let finish!: () => void;
+			stubOllama(
+				new Promise<void>((resolve) => {
+					finish = resolve;
+				}),
+			);
+			const { sessionStart, setStatus } = promptSetup("off", undefined, runMode);
+
+			sessionStart(gemma);
+			await vi.advanceTimersByTimeAsync(0);
+			const first = String(setStatus.mock.lastCall?.[1]);
+			await vi.advanceTimersByTimeAsync(3_100);
+			const later = String(setStatus.mock.lastCall?.[1]);
+
+			expect(first).toMatch(/^⠋ warming gemma4:26b · reading pi's prompt · 0s$/);
+			expect(later).toMatch(/warming gemma4:26b · reading pi's prompt · 3s$/);
+			expect(later.charAt(0)).not.toBe(first.charAt(0));
+			// One frame at the start, then one every 250 ms.
+			expect(setStatus.mock.calls.length).toBe(13);
+			finish();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("with no UI at all (json, print), sets no status and runs no timer", async () => {
+		vi.useFakeTimers();
+		try {
+			let finish!: () => void;
+			const { bodies } = stubOllama(
+				new Promise<void>((resolve) => {
+					finish = resolve;
+				}),
+			);
+			const { sessionStart, setStatus } = promptSetup("off", undefined, {
+				mode: "print",
+				hasUI: false,
+			});
+
+			sessionStart(gemma);
+			await vi.advanceTimersByTimeAsync(1_000);
+
+			// The load is still running here, so a ticker would be too.
+			expect(bodies).toHaveLength(1);
+			expect(setStatus).not.toHaveBeenCalled();
+			expect(vi.getTimerCount()).toBe(0);
+			finish();
 		} finally {
 			vi.useRealTimers();
 		}

@@ -64,8 +64,9 @@ function setup(opts: Setup = {}) {
 	registerAutostart(pi, settings, { refresh, startupFailure: failure, launcher });
 	const select = vi.fn(async () => answer);
 	const notify = vi.fn();
-	const start = (reason = "startup", hasUI = true) =>
-		onStart?.({ reason }, { hasUI, ui: { select, notify } });
+	// `mode` is left off unless a test gives one, like a pi from before ctx.mode.
+	const start = (reason = "startup", hasUI = true, mode?: string) =>
+		onStart?.({ reason }, { hasUI, ...(mode ? { mode } : {}), ui: { select, notify } });
 	/** Run /ollama-status against the same settings, with Ollama now answering. */
 	const status = async () => {
 		const commands = new Map<string, (args: string, ctx: unknown) => Promise<void>>();
@@ -259,6 +260,16 @@ describe("offering to start Ollama when it isn't running", () => {
 		expect(notify.mock.calls[0]![0]).toMatch(/"autostart".*pi-ollama\.json/);
 	});
 
+	it("with 'never' saved and no UI, says nothing", async () => {
+		stored = { autostart: "never" };
+		const { launcher, notify, start } = setup();
+
+		await start("startup", false, "print");
+
+		expect(notify).not.toHaveBeenCalled();
+		expect(launcher.launch).not.toHaveBeenCalled();
+	});
+
 	it("says where to look when the server never comes up, and doesn't refresh", async () => {
 		const { refresh, notify, start } = setup({ answer: "Start Ollama now", comesUp: false });
 
@@ -278,5 +289,72 @@ describe("offering to start Ollama when it isn't running", () => {
 		await expect(start()).resolves.toBeUndefined();
 
 		expect(notify).toHaveBeenCalledWith(expect.stringContaining("HTTP 500: boom"), "error");
+	});
+});
+
+// forge #16: over RPC pi has a UI (dialogs travel to the driving program), but
+// nobody is sitting at a terminal to answer a startup question. The saved
+// config decides, and one notice says what to set.
+describe("Ollama isn't running and pi is driven over RPC", () => {
+	it("doesn't ask; says once that Ollama is down and how to have pi start it", async () => {
+		const { launcher, select, notify, start } = setup({ answer: "Start Ollama now" });
+
+		await start("startup", true, "rpc");
+
+		expect(select).not.toHaveBeenCalled();
+		expect(launcher.launch).not.toHaveBeenCalled();
+		expect(saved).toBeUndefined();
+		expect(notify).toHaveBeenCalledTimes(1);
+		const [message, type] = notify.mock.calls[0]!;
+		expect(message).toContain("Ollama isn't running at http://localhost:11434");
+		expect(message).toMatch(/"autostart": "always".*pi-ollama\.json/);
+		expect(type).toBe("warning");
+	});
+
+	it("with 'always' saved, starts Ollama without asking, as in a terminal", async () => {
+		stored = { autostart: "always" };
+		const { launcher, refresh, select, notify, start } = setup();
+
+		await start("startup", true, "rpc");
+
+		expect(select).not.toHaveBeenCalled();
+		expect(launcher.launch).toHaveBeenCalledWith("/usr/local/bin/ollama");
+		expect(refresh).toHaveBeenCalledTimes(1);
+		expect(notify).toHaveBeenCalledWith(expect.stringContaining("2 model(s) registered"), "info");
+	});
+
+	it("with 'never' saved, sends the same notice a terminal gets", async () => {
+		stored = { autostart: "never" };
+		const { launcher, select, notify, start } = setup();
+
+		await start("startup", true, "rpc");
+
+		expect(select).not.toHaveBeenCalled();
+		expect(launcher.launch).not.toHaveBeenCalled();
+		expect(notify).toHaveBeenCalledTimes(1);
+		expect(notify.mock.calls[0]![0]).toMatch(/Auto-start is off/);
+	});
+
+	it("says nothing when the offer wouldn't be made in a terminal either", async () => {
+		const remote = setup({ baseUrl: "http://jetson.tailnet:11434" });
+		const reachable = setup({ failure: undefined });
+		const resumed = setup();
+
+		await remote.start("startup", true, "rpc");
+		await reachable.start("startup", true, "rpc");
+		await resumed.start("resume", true, "rpc");
+
+		expect(remote.notify).not.toHaveBeenCalled();
+		expect(reachable.notify).not.toHaveBeenCalled();
+		expect(resumed.notify).not.toHaveBeenCalled();
+	});
+
+	it("still asks in pi's terminal UI when pi reports its mode", async () => {
+		const { launcher, select, start } = setup({ answer: "Start Ollama now" });
+
+		await start("startup", true, "tui");
+
+		expect(select).toHaveBeenCalledTimes(1);
+		expect(launcher.launch).toHaveBeenCalledTimes(1);
 	});
 });

@@ -499,6 +499,20 @@ Thanks to [@TRex22](https://github.com/TRex22) for the feature request (#10).
 
 ---
 
+## When another program drives pi (RPC mode)
+
+Everything above describes pi in a terminal, which is what this extension is written for. It also loads when a program starts pi with `--mode rpc`. There, pi still has a UI as far as an extension can tell: questions, notifications and status lines are forwarded to the program driving it. Nobody is sitting at a prompt though, so pi-ollama asks nothing in RPC mode and lets the config file decide.
+
+- **Ollama isn't running.** There is no offer to start it. If `"autostart": "always"` is in `~/.pi/agent/pi-ollama.json`, pi starts Ollama as it would in a terminal and sends the usual notification with the model count and how to stop it. If it's `"never"`, you get the same notice a terminal gets. With nothing saved, one notification says Ollama isn't running at that address and that setting `"autostart": "always"` in the config file will have pi start it.
+- **`OLLAMA_API_KEY` is set but not approved for the host.** The key is not sent, and one notification says so. The approval can only be given in a terminal, so run pi there once with the same `OLLAMA_HOST` and key, answer Yes, and RPC sessions after that will send it.
+- **Problems in the config file** arrive as notifications, one each, the same text a terminal shows.
+- **Warm-up** sets one status when it starts, `warming gemma4:12b · reading pi's prompt` under the key `ollama-warm`, and clears it when it finishes. There is no spinner or timer, so that is two status updates per warm-up.
+- **Generation speed** sends the exact figure once per response (`47.3 tok/s · 612 tok`, key `ollama-throughput`). The live `≈` estimate is left out. Session records and `/ollama-stats` work the same.
+
+In `json` and `print` modes there is no UI at all, so none of these are sent. Config problems go to stderr there, and an unapproved key is still never sent.
+
+---
+
 ## Compatibility
 
 - **pi**: Tested against `@earendil-works/pi-coding-agent` v1.6.0. Earlier versions were last tested with pi-ollama 0.2.0 (pi 0.87.x, and working back to 0.75.5); this release has not been run on them, though nothing in it is known to need a newer pi. pi 0.86 moved the system prompt and tool declarations out of the request context and into the conversation transcript (gh#11); pi-ollama reads both shapes, so older versions keep working. Should work with any version exposing the standard `ExtensionAPI` (`registerProvider` with `streamSimple`, `registerCommand` with `ctx.ui.notify`). The footer displays, session records, startup prompts and warm-up use `pi.on`, `ctx.ui.setStatus`, `ctx.ui.select` and `pi.appendEntry`; on a pi without them those parts quietly do nothing. On a pi that can't report its system prompt, warm-up loads the model weights only.

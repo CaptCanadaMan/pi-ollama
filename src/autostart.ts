@@ -5,6 +5,9 @@
 // startup, to start it: on macOS the Ollama app, hidden, so only its menu-bar
 // icon appears (quit it there); on Linux a background `ollama serve`, with its
 // PID so the user can stop it. The prompt also names the manual routes.
+//
+// The question is only asked in a terminal. Driven over RPC, a saved "always"
+// still starts Ollama; otherwise one notice says what to set in the config file.
 
 import { spawn } from "node:child_process";
 import {
@@ -23,6 +26,7 @@ import { loadPersistedConfig, savePersistedConfig } from "./config.js";
 import { dbg } from "./debug.js";
 import type { DiscoveredModel } from "./discovery.js";
 import { errorText } from "./errors.js";
+import { isTerminal } from "./mode.js";
 import { type OllamaTarget, serverVersion } from "./ollama-client.js";
 import type { SessionStartPi } from "./session-start.js";
 import type { OllamaExtensionSettings } from "./settings.js";
@@ -99,6 +103,7 @@ export function registerAutostart(
 
 		const preference = loadPersistedConfig().autostart;
 		if (preference === "never") {
+			if (ctx.hasUI === false) return;
 			ctx.ui.notify(
 				`Ollama isn't running at ${settings.baseUrl}. Auto-start is off - remove "autostart" ` +
 					`from ${configFilePath()} to be asked again.`,
@@ -108,6 +113,17 @@ export function registerAutostart(
 		}
 		if (preference !== "always") {
 			if (!ctx.hasUI) return;
+			// Over RPC a question would go to the driving program, which has
+			// nobody at a terminal to answer it (forge #16). The config file
+			// decides there, so say what to put in it.
+			if (!isTerminal(ctx)) {
+				ctx.ui.notify(
+					`Ollama isn't running at ${settings.baseUrl}. To have pi start it, set ` +
+						`"autostart": "always" in ${configFilePath()}.`,
+					"warning",
+				);
+				return;
+			}
 			const answer = await ctx.ui.select(
 				`Ollama isn't running at ${settings.baseUrl}. ${launcher.description} ${launcher.manualHint}`,
 				[

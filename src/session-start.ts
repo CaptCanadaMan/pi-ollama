@@ -3,7 +3,18 @@
 // offers. Structural, like the other modules' pi types.
 
 export interface SessionStartContext {
-	/** False in rpc/print modes: nobody to ask. */
+	/**
+	 * pi's run mode: "tui", "rpc", "json" or "print". Absent on a pi from
+	 * before ctx.mode existed. Only "tui" is a person at a terminal - ask
+	 * isTerminal (mode.ts) before putting a question to anyone.
+	 */
+	mode?: string;
+	/**
+	 * True in tui AND rpc modes, false in json and print. Over RPC the dialogs
+	 * and notifications travel to the driving program over pi's extension UI
+	 * protocol, so true means "notify reaches something", not "someone can
+	 * answer a question".
+	 */
 	hasUI?: boolean;
 	ui: {
 		select(title: string, options: string[]): Promise<string | undefined>;

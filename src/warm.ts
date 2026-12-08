@@ -19,6 +19,7 @@ import {
 } from "./ollama-client.js";
 import { buildChatRequestBody, buildTurnRequest, type PiModel, requestOptions } from "./provider.js";
 import type { OllamaExtensionSettings } from "./settings.js";
+import { isTerminal } from "./mode.js";
 import { resolveModelSettings } from "./model-config.js";
 import { setFooterStatus, type StatusContext } from "./status.js";
 
@@ -41,13 +42,24 @@ interface ToolInfo {
 /** Footer status key, separate from the tok/s one so neither clobbers the other. */
 const STATUS_KEY = "ollama-warm";
 
-// Ollama reports nothing while it reads a prompt, so the footer shows what is
-// happening and for how long, with a spinner so a long read doesn't look stuck.
+// Ollama reports nothing while it reads a prompt, so in a terminal the footer
+// shows what is happening and for how long, with a spinner so a long read
+// doesn't look stuck.
 const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const TICK_MS = 250;
 
-/** Show `label` in the footer with a spinner and elapsed seconds; returns the stop function. */
+/**
+ * Show `label` while a warm-up runs; returns the stop function. In a terminal
+ * it gets a spinner and elapsed seconds, redrawn four times a second. Anywhere
+ * else each update is a request to whatever drives pi (forge #14), so the
+ * label is set once, no timer runs, and it is cleared once at the end.
+ */
 function startFooterTicker(ctx: StatusContext, label: string): () => void {
+	const clear = () => setFooterStatus(ctx, STATUS_KEY, undefined);
+	if (!inTerminal(ctx)) {
+		setFooterStatus(ctx, STATUS_KEY, label);
+		return clear;
+	}
 	const started = Date.now();
 	let frame = 0;
 	const render = () => {
@@ -58,8 +70,17 @@ function startFooterTicker(ctx: StatusContext, label: string): () => void {
 	const timer = setInterval(render, TICK_MS);
 	return () => {
 		clearInterval(timer);
-		setFooterStatus(ctx, STATUS_KEY, undefined);
+		clear();
 	};
+}
+
+/** Display is best-effort: a context that can't say what mode it is in gets the quiet version. */
+function inTerminal(ctx: StatusContext): boolean {
+	try {
+		return isTerminal(ctx);
+	} catch {
+		return false;
+	}
 }
 
 interface Pi {

@@ -5,9 +5,11 @@ import { type ConfigIssue, formatIssue } from "./model-config.js";
 import type { SessionStartPi } from "./session-start.js";
 
 /**
- * Report once, at pi's own startup. With a UI the problems go through
- * ctx.ui.notify (errors show red); headless modes have no TUI to corrupt, so
- * they go to stderr.
+ * Report once, at pi's own startup. Whenever there is a UI the problems go
+ * through ctx.ui.notify: in a terminal errors show red, and over RPC the
+ * notification reaches the driving program, which may never read stderr.
+ * Only json and print modes (hasUI false) have no UI; they have no TUI to
+ * corrupt either, so there the problems go to stderr.
  */
 export function registerConfigReporting(pi: SessionStartPi, getIssues: () => ConfigIssue[]): void {
 	pi.on?.("session_start", async (event, ctx) => {

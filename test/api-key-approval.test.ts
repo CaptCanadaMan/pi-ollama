@@ -13,6 +13,7 @@ vi.mock("../src/config.js", () => ({
 
 const { registerApiKeyApproval } = await import("../src/api-key-approval.js");
 const { keyFingerprint } = await import("../src/settings.js");
+const { serverVersion, targetFor } = await import("../src/ollama-client.js");
 
 type SessionStart = (event: { reason: string }, ctx: unknown) => Promise<void>;
 
@@ -37,8 +38,9 @@ function setup(answer: string | undefined, apiKeyStatus: "none" | "approved" | "
 	registerApiKeyApproval(pi, settings, refresh, "sk-home");
 	const select = vi.fn(async () => answer);
 	const notify = vi.fn();
-	const start = (reason = "startup", hasUI = true) =>
-		onStart?.({ reason }, { hasUI, ui: { select, notify } });
+	// `mode` is left off unless a test gives one, like a pi from before ctx.mode.
+	const start = (reason = "startup", hasUI = true, mode?: string) =>
+		onStart?.({ reason }, { hasUI, ...(mode ? { mode } : {}), ui: { select, notify } });
 	return { settings, refresh, select, notify, start };
 }
 
@@ -112,5 +114,67 @@ describe("approving OLLAMA_API_KEY for this host", () => {
 			expect.stringContaining("The key in OLLAMA_API_KEY was rejected"),
 			"error",
 		);
+	});
+});
+
+// forge #16: over RPC there is a UI but nobody at a terminal to ask, so the
+// saved approval decides and one notice says how to give it.
+describe("OLLAMA_API_KEY is unapproved and pi is driven over RPC", () => {
+	afterEach(() => vi.unstubAllGlobals());
+
+	it("doesn't ask; says once that the key was held back and how to approve it", async () => {
+		const { settings, refresh, select, notify, start } = setup(
+			"Yes, send it to this server",
+			"unapproved",
+		);
+
+		await start("startup", true, "rpc");
+
+		expect(select).not.toHaveBeenCalled();
+		expect(saved).toBeUndefined();
+		expect(settings.apiKeyStatus).toBe("unapproved");
+		expect(refresh).not.toHaveBeenCalled();
+		expect(notify).toHaveBeenCalledTimes(1);
+		const [message, type] = notify.mock.calls[0]!;
+		expect(message).toContain(`not approved for ${home}`);
+		expect(message).toMatch(/was not sent/);
+		expect(message).toMatch(/terminal/);
+		expect(message).not.toContain("sk-home");
+		expect(type).toBe("warning");
+	});
+
+	it("sends no key on the requests that follow", async () => {
+		const { settings, start } = setup("Yes, send it to this server", "unapproved");
+		const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) =>
+			Response.json({ version: "0.34.4" }),
+		);
+		vi.stubGlobal("fetch", fetchMock);
+
+		await start("startup", true, "rpc");
+		await serverVersion(targetFor(settings));
+
+		expect(fetchMock).toHaveBeenCalledTimes(1);
+		const headers = new Headers(fetchMock.mock.calls[0]![1]?.headers);
+		expect(headers.has("Authorization")).toBe(false);
+	});
+
+	it("says nothing when the key is already approved, or on a resumed session", async () => {
+		const approved = setup("Yes, send it to this server", "approved");
+		const resumed = setup("Yes, send it to this server", "unapproved");
+
+		await approved.start("startup", true, "rpc");
+		await resumed.start("resume", true, "rpc");
+
+		expect(approved.notify).not.toHaveBeenCalled();
+		expect(resumed.notify).not.toHaveBeenCalled();
+	});
+
+	it("still asks in pi's terminal UI when pi reports its mode", async () => {
+		const { settings, select, start } = setup("Yes, send it to this server", "unapproved");
+
+		await start("startup", true, "tui");
+
+		expect(select).toHaveBeenCalledTimes(1);
+		expect(settings.apiKey).toBe("sk-home");
 	});
 });

@@ -13,7 +13,9 @@ function setup(issues: ConfigIssue[]) {
 	const notify = vi.fn();
 	return {
 		notify,
-		start: (reason = "startup", hasUI = true) => handler?.({ reason }, { hasUI, ui: { notify } }),
+		// `mode` is left off unless a test gives one, like a pi from before ctx.mode.
+		start: (reason = "startup", hasUI = true, mode?: string) =>
+			handler?.({ reason }, { hasUI, ...(mode ? { mode } : {}), ui: { notify } }),
 	};
 }
 
@@ -45,6 +47,22 @@ describe("config problems at startup", () => {
 		await start("new");
 		await start("resume");
 		expect(notify).not.toHaveBeenCalled();
+	});
+
+	// forge #16: a program driving pi over RPC may never read stderr, and
+	// notifications reach it over the extension UI protocol.
+	it("over RPC, sends each one as a notification, not to stderr", async () => {
+		const { notify, start } = setup(issues);
+		const write = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+
+		await start("startup", true, "rpc");
+
+		expect(notify.mock.calls).toEqual([
+			['pi-ollama config: models["gemma4:12b"].warm = "yes" must be true or false - ignored', "error"],
+			['pi-ollama config: models["gemma4:12b"].colour is not a known setting - ignored', "warning"],
+		]);
+		expect(write).not.toHaveBeenCalled();
+		write.mockRestore();
 	});
 
 	it("writes to stderr when there is no UI to show it in", async () => {

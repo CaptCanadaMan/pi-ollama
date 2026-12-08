@@ -7,6 +7,7 @@
 // have on()/setStatus(), a mode with no UI, or a throwing UI call all degrade
 // to "no status", never to a failed turn.
 
+import { isTerminal } from "./mode.js";
 import { GENERATION_ENTRY_TYPE, toGenerationRecord } from "./stats.js";
 import type { GenerationTelemetry } from "./telemetry.js";
 import {
@@ -21,6 +22,9 @@ const LIVE_UPDATE_INTERVAL_MS = 400;
 
 // Minimal structural types for the slice of pi's extension API used here.
 export interface StatusContext {
+	/** pi's run mode ("tui", "rpc", "json", "print"); absent on an older pi. See mode.ts. */
+	mode?: string;
+	/** True in tui and rpc modes: over RPC a status travels to the driving program. */
 	hasUI?: boolean;
 	ui?: { setStatus?: (key: string, text: string | undefined) => void };
 }
@@ -65,8 +69,12 @@ export function registerThroughputStatus(
 	const now = opts.now ?? Date.now;
 	let lastLiveUpdate = 0;
 
+	// The live estimate is for someone watching a terminal. Over RPC it would be
+	// a couple of status requests a second to the driving program (forge #14),
+	// which gets the exact figure at message_end instead.
 	pi.on("message_update", (event: MessageEvent, ctx) => {
 		if (!isOllamaAssistantMessage(event)) return;
+		if (!isTerminal(ctx)) return;
 		const t = now();
 		if (t - lastLiveUpdate < LIVE_UPDATE_INTERVAL_MS) return;
 		const rate = telemetry.liveRate();

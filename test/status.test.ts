@@ -123,13 +123,14 @@ describe("throughput status - exact figure at generation end", () => {
 });
 
 describe("throughput status - live estimate while streaming", () => {
-	function liveSetup() {
+	/** `runMode` is what pi's context says about its mode; by default nothing, like an older pi. */
+	function liveSetup(runMode: { mode?: string; hasUI?: boolean } = {}) {
 		let t = 1_000_000;
 		const now = () => t;
 		const pi = fakePi();
 		const telemetry = new GenerationTelemetry({ now });
 		registerThroughputStatus(pi, telemetry, { now });
-		const ctx = fakeCtx();
+		const ctx = { ...fakeCtx(), ...runMode };
 		/** One streamed delta: ~1 token, 100ms later, then pi's message_update. */
 		const delta = () => {
 			t += 100;
@@ -155,6 +156,39 @@ describe("throughput status - live estimate while streaming", () => {
 		const updates = ctx.ui.setStatus.mock.calls.length;
 		expect(updates).toBeGreaterThanOrEqual(5);
 		expect(updates).toBeLessThanOrEqual(15); // ~2-3 per second at most
+	});
+
+	it("still shows the estimate in pi's terminal UI when pi reports its mode", () => {
+		const { telemetry, ctx, delta } = liveSetup({ mode: "tui", hasUI: true });
+		telemetry.started("gemma4:12b");
+		for (let i = 0; i < 10; i++) delta();
+
+		expect(ctx.ui.setStatus).toHaveBeenLastCalledWith(STATUS_KEY, "≈10 tok/s");
+	});
+
+	// forge #14: over RPC each update is a request to the driving program.
+	it("over RPC, sends no live estimates, only the exact figure when the message ends", () => {
+		const { pi, telemetry, ctx, delta } = liveSetup({ mode: "rpc", hasUI: true });
+		telemetry.started("gemma4:12b");
+		for (let i = 0; i < 50; i++) delta();
+		expect(ctx.ui.setStatus).not.toHaveBeenCalled();
+
+		telemetry.completed({
+			outputTokens: 612,
+			evalDurationNs: 12_938_689_217,
+			tokensPerSecond: 47.3,
+		});
+		pi.fire("message_end", { message: ollamaMessage }, ctx);
+
+		expect(ctx.ui.setStatus.mock.calls).toEqual([[STATUS_KEY, "47.3 tok/s · 612 tok"]]);
+	});
+
+	it("over RPC, still clears the figure on a switch to a non-ollama model", () => {
+		const { pi, ctx } = liveSetup({ mode: "rpc", hasUI: true });
+
+		pi.fire("model_select", { model: { api: "anthropic-messages" } }, ctx);
+
+		expect(ctx.ui.setStatus.mock.calls).toEqual([[STATUS_KEY, undefined]]);
 	});
 
 	it("hands over from the estimate to the exact figure when the message ends", () => {
