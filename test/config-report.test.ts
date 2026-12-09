@@ -36,6 +36,20 @@ describe("config problems at startup", () => {
 		]);
 	});
 
+	it("hands the session's context to whoever collects the problems", async () => {
+		let handler: Handler | undefined;
+		const seen: unknown[] = [];
+		registerConfigReporting({ on: (_event, h) => (handler = h as Handler) }, (ctx) => {
+			seen.push(ctx);
+			return [];
+		});
+		const ctx = { hasUI: true, ui: { notify: vi.fn() } };
+
+		await handler?.({ reason: "startup" }, ctx);
+
+		expect(seen).toEqual([ctx]);
+	});
+
 	it("says nothing when the file is fine", async () => {
 		const { notify, start } = setup([]);
 		await start();

@@ -2,6 +2,8 @@
 // API-key approval): the session_start event and the dialogs its context
 // offers. Structural, like the other modules' pi types.
 
+import type { ModelLookup } from "./thinking-default.js";
+
 export interface SessionStartContext {
 	/**
 	 * pi's run mode: "tui", "rpc", "json" or "print". Absent on a pi from
@@ -20,6 +22,8 @@ export interface SessionStartContext {
 		select(title: string, options: string[]): Promise<string | undefined>;
 		notify(message: string, type?: "info" | "warning" | "error"): void;
 	};
+	/** pi's models, with models.json overrides merged in. Absent on an older pi. */
+	modelRegistry?: ModelLookup;
 }
 
 export interface SessionStartEvent {

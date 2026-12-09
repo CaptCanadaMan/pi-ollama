@@ -20,8 +20,8 @@
 // With no thinkingLevel in the config file this module does nothing at all.
 //
 // /ollama-think sets it from inside pi: a picker of the levels the model
-// supports, as Ollama reports them, saved to the model's entry in the config
-// file. pi's own /thinking changes the level for now; this one decides what
+// has in pi (what Ollama reports, plus anything pi's models.json adds), saved
+// to the model's entry in the config file. pi's own /thinking changes the level for now; this one decides what
 // the model comes up with every time.
 
 import { loadPersistedConfig, savePersistedConfig } from "./config.js";
@@ -40,6 +40,37 @@ interface ThinkingModel {
 	api?: string;
 	reasoning?: boolean;
 	thinkingLevelMap?: ThinkingLevelMap;
+}
+
+/**
+ * The part of pi's model registry read here. Its models carry models.json
+ * modelOverrides, which pi merges on top of what this extension registers.
+ */
+export interface ModelLookup {
+	find?: (provider: string, modelId: string) => ThinkingModel | undefined;
+}
+
+/**
+ * A discovered model's thinking support as pi has it. models.json can switch
+ * `reasoning` on and add or change levels (GH-17), and that is the model pi
+ * offers levels for and sends turns with - so it is the one to check a
+ * configured level against. Without a registry, or for a model pi doesn't
+ * know, it is what Ollama reported.
+ */
+export function asPiHasIt(
+	found: DiscoveredModel,
+	registry: ModelLookup | undefined,
+): Pick<ThinkingModel, "id" | "reasoning" | "thinkingLevelMap"> {
+	let merged: ThinkingModel | undefined;
+	try {
+		merged = registry?.find?.("ollama", found.id);
+	} catch {
+		// A context pi has already retired throws on use; discovery's answer stands.
+	}
+	if (merged) {
+		return { id: found.id, reasoning: merged.reasoning, thinkingLevelMap: merged.thinkingLevelMap };
+	}
+	return { id: found.id, reasoning: found.reasoning, thinkingLevelMap: toThinkingLevelMap(found.thinking) };
 }
 
 interface Pi {
@@ -61,6 +92,8 @@ interface Pi {
 
 interface CommandContext {
 	model?: ThinkingModel;
+	/** Absent on an older pi. */
+	modelRegistry?: ModelLookup;
 	ui: {
 		select(title: string, options: string[]): Promise<string | undefined>;
 		notify(message: string, type?: "info" | "warning" | "error"): void;
@@ -126,10 +159,10 @@ export function registerThinkingDefault(
 
 	// ── /ollama-think ──
 
-	/** Models that have more than "off" to choose from, with their levels as Ollama reports them. */
-	const thinkingModels = () =>
+	/** Models that have more than "off" to choose from, with the levels pi has for them. */
+	const thinkingModels = (registry: ModelLookup | undefined) =>
 		getModels()
-			.map((m) => ({ id: m.id, levels: supportedLevels(m.reasoning, toThinkingLevelMap(m.thinking)) }))
+			.map((m) => ({ id: m.id, levels: levelsOf(asPiHasIt(m, registry)) }))
 			.filter((m) => m.levels.length > 1);
 
 	/** Write one model's thinkingLevel (undefined removes it) and reload the per-model settings. */
@@ -154,7 +187,7 @@ export function registerThinkingDefault(
 		description:
 			"Set the thinking level a model loads with. Per-model, persistent. Shows the levels the model supports.",
 		handler: async (_args, ctx) => {
-			const available = thinkingModels();
+			const available = thinkingModels(ctx.modelRegistry);
 			let target = available.find((m) => m.id === ctx.model?.id && ctx.model.api === "ollama-native");
 
 			for (;;) {

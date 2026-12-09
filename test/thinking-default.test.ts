@@ -4,7 +4,8 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DiscoveredModel } from "../src/discovery.js";
 import { loadModelConfig } from "../src/model-config.js";
-import { registerThinkingDefault, thinkingLevelIssues } from "../src/thinking-default.js";
+import { THINK_MODEL_DEFAULT } from "../src/thinking.js";
+import { asPiHasIt, registerThinkingDefault, thinkingLevelIssues } from "../src/thinking-default.js";
 import { settings } from "./fixtures.js";
 
 // A model's own thinking level in the config file (GH-14): the level that
@@ -242,6 +243,44 @@ describe("checking configured levels against the models found", () => {
 	});
 });
 
+describe("asPiHasIt - a discovered model with pi's models.json overrides (GH-17)", () => {
+	const found: DiscoveredModel = {
+		id: "qwen3.8:30b",
+		name: "qwen3.8:30b",
+		tools: true,
+		vision: false,
+		reasoning: true,
+		contextWindow: 32768,
+		maxTokens: 8192,
+		thinking: { values: [false, "low", "medium"] },
+	};
+	const asDiscovered = {
+		id: "qwen3.8:30b",
+		reasoning: true,
+		thinkingLevelMap: { minimal: null, low: "low", medium: "medium", high: null, xhigh: null, max: null },
+	};
+
+	it("takes reasoning and the level map from pi's registry", () => {
+		const merged = { ...asDiscovered, thinkingLevelMap: { ...asDiscovered.thinkingLevelMap, xhigh: THINK_MODEL_DEFAULT } };
+		const registry = { find: (provider: string, id: string) => (provider === "ollama" && id === found.id ? merged : undefined) };
+
+		expect(asPiHasIt(found, registry)).toEqual(merged);
+	});
+
+	it("goes by what Ollama reported when pi has no registry, doesn't know the model, or throws", () => {
+		expect(asPiHasIt(found, undefined)).toEqual(asDiscovered);
+		expect(asPiHasIt(found, {})).toEqual(asDiscovered);
+		expect(asPiHasIt(found, { find: () => undefined })).toEqual(asDiscovered);
+		expect(
+			asPiHasIt(found, {
+				find: () => {
+					throw new Error("stale context");
+				},
+			}),
+		).toEqual(asDiscovered);
+	});
+});
+
 describe("/ollama-think", () => {
 	// Against a real config file in a throwaway pi agent directory.
 	let agentDir: string;
@@ -275,7 +314,13 @@ describe("/ollama-think", () => {
 	];
 
 	/** Open the command and answer each picker in turn (a string, or a pattern matching an option). */
-	async function open(answers: Array<string | RegExp>, active: object | undefined, startLevel = "medium") {
+	async function open(
+		answers: Array<string | RegExp>,
+		active: object | undefined,
+		startLevel = "medium",
+		/** pi's own models, by id - what its registry answers with. */
+		piModels: Record<string, object> = {},
+	) {
 		const handlers = new Map<string, Handler[]>();
 		let command: ((args: string, ctx: unknown) => Promise<void>) | undefined;
 		const state = { level: startLevel, sets: [] as string[] };
@@ -296,6 +341,9 @@ describe("/ollama-think", () => {
 		const notify = vi.fn();
 		await command?.("", {
 			model: active,
+			modelRegistry: {
+				find: (provider: string, id: string) => (provider === "ollama" ? piModels[id] : undefined),
+			},
 			ui: {
 				notify,
 				select: async (title: string, options: string[]) => {
@@ -390,6 +438,28 @@ describe("/ollama-think", () => {
 			expect(menus[0]!.title).toBe("Thinking level - choose a model");
 			expect(menus[0]!.options).toEqual(["muse-glimmer:30b", "gemma4:e4b"]);
 		}
+	});
+
+	// GH-17: pi merges models.json modelOverrides onto the model, so the levels
+	// to offer are the ones pi's model has, not only what Ollama reports.
+	it("offers a level added in pi's models.json, and saves it", async () => {
+		const glimmer = model("muse-glimmer:30b", {
+			thinkingLevelMap: { minimal: null, low: "low", medium: "medium", high: "high", xhigh: THINK_MODEL_DEFAULT, max: "max" },
+		});
+
+		const { menus, state } = await open(["xhigh"], glimmer, "medium", { "muse-glimmer:30b": glimmer });
+
+		expect(menus[0]!.options).toEqual(["off", "low", "medium", "high", "xhigh", "max", "Not set", "Other model"]);
+		expect(savedConfig()).toEqual({ models: { "muse-glimmer:30b": { thinkingLevel: "xhigh" } } });
+		expect(state.level).toBe("xhigh");
+	});
+
+	it("lists a model that only thinks because models.json says so", async () => {
+		const llama = model("llama3.1:8b", { thinkingLevelMap: { xhigh: THINK_MODEL_DEFAULT } });
+
+		const { menus } = await open(["Other model"], model("gemma4:e4b"), "medium", { "llama3.1:8b": llama });
+
+		expect(menus[1]!.options).toEqual(["muse-glimmer:30b", "gemma4:e4b", "llama3.1:8b"]);
 	});
 
 	it("changes nothing when dismissed, or when the config file can't be read", async () => {
