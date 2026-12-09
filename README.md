@@ -459,6 +459,29 @@ pi's level names are a fixed set: off, minimal, low, medium, high, xhigh and max
 
 On older Ollama servers that don't report thinking values, every level sends `think: true` as before. After upgrading Ollama, run `/ollama-refresh` so the cached model list picks the values up.
 
+### A level that leaves `think` out
+
+Some models only reach their top effort when `think` isn't sent at all, and Ollama rejects the level's name if you send it. For those, map the level to `"__model_default__"`. The level shows up in pi's picker, and choosing it leaves `think` out of the request, so the model's own default applies.
+
+The map is set in pi's own `models.json`, under `modelOverrides`. pi merges it onto the model before the extension sees it, level by level, so the levels you don't mention keep what Ollama reported:
+
+```json
+{
+  "providers": {
+    "ollama": {
+      "modelOverrides": {
+        "<model id>": {
+          "reasoning": true,
+          "thinkingLevelMap": { "xhigh": "__model_default__" }
+        }
+      }
+    }
+  }
+}
+```
+
+`"reasoning": true` is only needed for a model whose `/api/show` reports no thinking support. Without it pi offers that model no levels at all. A level added this way shows in pi's own picker and in `/ollama-think`, so it can be the level a model loads with. `/ollama-info` keeps showing what Ollama itself reports, so it won't list it.
+
 ---
 
 ## Reliability features

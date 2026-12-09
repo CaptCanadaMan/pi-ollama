@@ -27,6 +27,20 @@ export type PiThinkingLevel =
 
 export type ThinkingLevelMap = Partial<Record<PiThinkingLevel, string | null>>;
 
+/**
+ * A map value meaning "offer this level, and leave `think` out of the request
+ * so Ollama applies the model's own default" (GH-17). Some models only reach
+ * their top effort that way: Ollama rejects `think: "xhigh"` for them. It
+ * needs a value of its own because a level must map to a string to show in
+ * pi's picker (null hides it) and any other string is sent as the think value.
+ *
+ * It is set by hand in pi's models.json `modelOverrides`, which pi merges
+ * onto the model before handing it to us. Not called plain "default" because
+ * a level missing from the map already uses "the provider default", and here
+ * that sends `think: true`.
+ */
+export const THINK_MODEL_DEFAULT = "__model_default__";
+
 export interface OllamaThinking {
 	values: (boolean | string)[];
 	default?: boolean | string;
@@ -173,8 +187,9 @@ export function clampLevel(
  *
  * Without a map (no thinking field reported) every level sends `true`. With
  * one, the level is clamped the way pi clamps it and the model's own value is
- * sent. Undefined means "omit think": off was asked for but the model can't
- * switch thinking off, so its default is the honest outcome.
+ * sent. Undefined means "omit think": either off was asked for but the model
+ * can't switch thinking off, so its default is the honest outcome, or the
+ * level is mapped to THINK_MODEL_DEFAULT.
  */
 export function resolveThink(
 	reasoning: string | undefined,
@@ -182,11 +197,12 @@ export function resolveThink(
 ): boolean | string | undefined {
 	const off = reasoning === undefined || reasoning === "off";
 	if (!map) return !off;
-	if (off) return map.off === null ? undefined : false;
-
-	const level = clampLevel(true, map, reasoning);
-	if (level === "off") return map.off === null ? undefined : false;
+	// Clamped first, so a level that lands on a THINK_MODEL_DEFAULT level
+	// omits think as well.
+	const level = off ? "off" : clampLevel(true, map, reasoning);
 	const mapped = map[level];
+	if (mapped === THINK_MODEL_DEFAULT) return undefined;
+	if (level === "off") return mapped === null ? undefined : false;
 	if (typeof mapped === "string") return mapped;
 	return mapped === null ? undefined : true;
 }

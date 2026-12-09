@@ -3,6 +3,8 @@ import {
 	describeThinking,
 	parseThinking,
 	resolveThink,
+	THINK_MODEL_DEFAULT,
+	type ThinkingLevelMap,
 	thinkingSummary,
 	toThinkingLevelMap,
 } from "../src/thinking.js";
@@ -157,6 +159,47 @@ describe("resolveThink - pi thinking level → Ollama think value", () => {
 			expect(resolveThink("high", map(gemma4))).toBe(true);
 			expect(resolveThink("xhigh", map(museGlimmer))).toBe("max");
 			expect(resolveThink("minimal", map(noOff))).toBe("low");
+		});
+	});
+
+	// GH-17: a level mapped to "__model_default__" is offered in pi's picker
+	// but sends no think value, so Ollama applies the model's own default.
+	// The map comes from pi's models.json modelOverrides, merged by pi.
+	describe("a level mapped to the model's own default (GH-17)", () => {
+		it("is spelled __model_default__", () => {
+			expect(THINK_MODEL_DEFAULT).toBe("__model_default__");
+		});
+
+		it("omits think for that level and still sends the other levels' values", () => {
+			const overridden: ThinkingLevelMap = { low: "low", xhigh: THINK_MODEL_DEFAULT };
+			expect(resolveThink("xhigh", overridden)).toBeUndefined();
+			expect(resolveThink("low", overridden)).toBe("low");
+		});
+
+		it("omits think for a level that clamps onto it", () => {
+			// qwen3.8 has no high, so high clamps up to xhigh.
+			const overridden: ThinkingLevelMap = {
+				...toThinkingLevelMap(qwen38),
+				xhigh: THINK_MODEL_DEFAULT,
+			};
+			expect(resolveThink("high", overridden)).toBeUndefined();
+			expect(resolveThink("medium", overridden)).toBe("medium");
+		});
+
+		it("works on a map that came only from an override (no values discovered)", () => {
+			const overrideOnly: ThinkingLevelMap = { xhigh: THINK_MODEL_DEFAULT };
+			expect(resolveThink("xhigh", overrideOnly)).toBeUndefined();
+			expect(resolveThink("medium", overrideOnly)).toBe(true);
+			expect(resolveThink(undefined, overrideOnly)).toBe(false);
+		});
+
+		it("omits think for off as well, when off is mapped to it", () => {
+			expect(resolveThink(undefined, { off: THINK_MODEL_DEFAULT })).toBeUndefined();
+			expect(resolveThink("off", { off: THINK_MODEL_DEFAULT })).toBeUndefined();
+		});
+
+		it("gives the PR's first spelling, __default__, no special handling", () => {
+			expect(resolveThink("xhigh", { xhigh: "__default__" })).toBe("__default__");
 		});
 	});
 });

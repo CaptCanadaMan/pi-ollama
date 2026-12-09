@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { buildChatRequestBody, shouldFlagSwallowedToolCall } from "../src/provider.js";
-import { toThinkingLevelMap } from "../src/thinking.js";
+import { THINK_MODEL_DEFAULT, toThinkingLevelMap } from "../src/thinking.js";
 
 // resolveThink's own cases live in thinking.test.ts.
 
@@ -126,6 +126,28 @@ describe("buildChatRequestBody — the wire body /api/chat actually receives", (
 			thinkingLevelMap: toThinkingLevelMap({ values: ["low", "medium", "high"] }),
 		});
 		expect("think" in body).toBe(false);
+	});
+
+	it("omits the think key for a level mapped to the model's own default (GH-17)", () => {
+		const mapped = {
+			...base,
+			reasoningCapable: true,
+			thinkingLevelMap: { low: "low", xhigh: THINK_MODEL_DEFAULT },
+		};
+		expect("think" in buildChatRequestBody({ ...mapped, reasoningLevel: "xhigh" })).toBe(false);
+		expect(buildChatRequestBody({ ...mapped, reasoningLevel: "low" }).think).toBe("low");
+	});
+
+	it("omits it too when the map came only from a models.json override (GH-17)", () => {
+		// No thinking values discovered: pi's modelOverrides supplied
+		// reasoning: true and the whole map.
+		const overridden = {
+			...base,
+			reasoningCapable: true,
+			thinkingLevelMap: { xhigh: THINK_MODEL_DEFAULT },
+		};
+		expect("think" in buildChatRequestBody({ ...overridden, reasoningLevel: "xhigh" })).toBe(false);
+		expect(buildChatRequestBody({ ...overridden, reasoningLevel: "medium" }).think).toBe(true);
 	});
 
 	it("includes tools only when provided", () => {
