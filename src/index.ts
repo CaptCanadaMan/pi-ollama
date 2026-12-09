@@ -30,7 +30,14 @@ import { registerApiKeyApproval } from "./api-key-approval.js";
 import { registerConfigReporting } from "./config-report.js";
 import { registerRelease } from "./release.js";
 import { asPiHasIt, registerThinkingDefault, thinkingLevelIssues } from "./thinking-default.js";
-import { createOllamaLauncher, registerAutostart } from "./autostart.js";
+import {
+	createOllamaLauncher,
+	type OllamaLauncher,
+	registerAutostart,
+	startOllamaAtLoad,
+	startOutcomeMessage,
+} from "./autostart.js";
+import type { OllamaTarget } from "./ollama-client.js";
 import { registerCommands } from "./commands.js";
 import { OLLAMA_DEBUG, OLLAMA_DEBUG_LOG } from "./debug.js";
 import { registerThroughputStatus, type StatusPi } from "./status.js";
@@ -121,7 +128,18 @@ async function resolveStreamClass() {
 // Extension factory
 // ============================================================================
 
-export default async function (pi: ExtensionAPI): Promise<void> {
+/** What the extension needs from the machine, passed in so tests can't reach the real thing. */
+export interface ExtensionDeps {
+	/** Builds what starts Ollama when it isn't running (autostart.ts). */
+	createLauncher: (target: OllamaTarget) => OllamaLauncher;
+}
+
+/** What pi loads: the extension with the real launcher for this platform. */
+export default function (pi: ExtensionAPI): Promise<void> {
+	return createExtension(pi, { createLauncher: createOllamaLauncher });
+}
+
+export async function createExtension(pi: ExtensionAPI, deps: ExtensionDeps): Promise<void> {
 	const settings = loadSettings();
 
 	// One-time stderr notice when debug logging is enabled — printed at
@@ -198,20 +216,45 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 
 	// Discovery's per-request timeouts bound this wait. If Ollama can't be
 	// reached, fall back to the cached list so the provider still registers,
-	// and keep the reason: autostart offers to start a local server when
+	// and keep the reason: autostart starts a local server, or offers to, when
 	// nothing was listening.
 	let startupFailure: unknown;
 	try {
 		await refreshModels();
 	} catch (e) {
-		startupFailure = e;
 		// refreshModels already registered the fallback list.
-		process.stderr.write(
+		startupFailure = e;
+	}
+
+	// With "autostart": "always" saved there is nothing to ask, so Ollama is
+	// started here: pi resolves --provider/--model right after this function
+	// returns, and needs the real model list by then (forge #17).
+	const launcher = deps.createLauncher(settings);
+	const say = (line: string) => process.stderr.write(`[pi-ollama] ${line}\n`);
+	const startOutcome =
+		startupFailure === undefined
+			? ({ kind: "none" } as const)
+			: await startOllamaAtLoad(settings, {
+					refresh: refreshModels,
+					startupFailure,
+					launcher,
+					beforeWait: say,
+				});
+	if (startOutcome.kind === "started") startupFailure = undefined;
+	else if (startOutcome.kind === "already-up") startupFailure = startOutcome.failure;
+	else if (startOutcome.kind === "discovery-failed") startupFailure = startOutcome.error;
+	// A start that went wrong is said now as well as when the session starts:
+	// pi may exit before then, if the model it was asked for isn't registered.
+	const wentWrong = startOutcomeMessage(startOutcome, settings, launcher);
+	if (wentWrong?.type === "error") say(wentWrong.text);
+
+	if (startupFailure !== undefined) {
+		say(
 			models.length > 0
-				? `[pi-ollama] Ollama not reachable (${String(e)}). ` +
-						`Loaded ${models.length} model(s) from cache. Run /ollama-refresh when Ollama is available.\n`
-				: `[pi-ollama] Ollama not reachable and no cache available (${String(e)}). ` +
-						`Run /ollama-refresh when Ollama is available.\n`,
+				? `Ollama not reachable (${String(startupFailure)}). ` +
+						`Loaded ${models.length} model(s) from cache. Run /ollama-refresh when Ollama is available.`
+				: `Ollama not reachable and no cache available (${String(startupFailure)}). ` +
+						`Run /ollama-refresh when Ollama is available.`,
 		);
 	}
 
@@ -224,7 +267,8 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 	registerAutostart(pi, settings, {
 		refresh: refreshModels,
 		startupFailure,
-		launcher: createOllamaLauncher(settings),
+		launcher,
+		startOutcome,
 	});
 	registerApiKeyApproval(pi, settings, refreshModels, process.env.OLLAMA_API_KEY);
 	({ preloadNow } = registerWarmup(pi, settings, { whenReady: ready.whenReady }));

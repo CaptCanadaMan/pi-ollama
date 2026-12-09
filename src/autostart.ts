@@ -6,8 +6,13 @@
 // icon appears (quit it there); on Linux a background `ollama serve`, with its
 // PID so the user can stop it. The prompt also names the manual routes.
 //
-// The question is only asked in a terminal. Driven over RPC, a saved "always"
-// still starts Ollama; otherwise one notice says what to set in the config file.
+// The question is only asked in a terminal. Driven over RPC, one notice says
+// what to set in the config file.
+//
+// A saved "always" has nothing to ask, so it doesn't wait for a session: the
+// server is started while the extension loads (startOllamaAtLoad), so the
+// provider has its real models by the time pi resolves --provider/--model.
+// What happened is held and told when the session starts (forge #17).
 
 import { spawn } from "node:child_process";
 import {
@@ -80,19 +85,153 @@ export interface OllamaLauncher {
 	description: string;
 }
 
+/** What a start attempt came to. Shared by the load-time step and the session_start handler. */
+export type StartOutcome =
+	/** Nothing to do: Ollama answered, isn't local, can't be started here, or "always" isn't saved. */
+	| { kind: "none" }
+	/** It answered just before the launch (someone else started it), so nothing was started. */
+	| { kind: "already-up"; failure?: unknown }
+	| { kind: "started"; stopHint: string; models: number }
+	/** Launched, but it never answered within the launcher's wait. */
+	| { kind: "unanswered"; stopHint: string }
+	/** Launched and answering, but discovery failed. */
+	| { kind: "discovery-failed"; stopHint: string; error: unknown }
+	/** The launch itself threw. */
+	| { kind: "launch-failed"; error: unknown };
+
+/** What to tell the user about a start attempt, if anything. */
+export function startOutcomeMessage(
+	outcome: StartOutcome,
+	settings: OllamaExtensionSettings,
+	launcher: OllamaLauncher,
+): { text: string; type: "info" | "error" } | undefined {
+	switch (outcome.kind) {
+		case "started":
+			return {
+				text: `Started Ollama - ${outcome.models} model(s) registered. ${outcome.stopHint}`,
+				type: "info",
+			};
+		case "unanswered":
+			return {
+				text:
+					`Started Ollama, but it didn't answer at ${settings.baseUrl}. ` +
+					`Its output is in ${launcher.logPath}.`,
+				type: "error",
+			};
+		case "discovery-failed":
+			return {
+				text: `Started Ollama, but discovering models failed: ${errorText(outcome.error)}`,
+				type: "error",
+			};
+		case "launch-failed":
+			return { text: `Couldn't start Ollama: ${errorText(outcome.error)}`, type: "error" };
+		default:
+			return undefined;
+	}
+}
+
+/** Start it, wait for it to answer, and register its models. */
+async function launchAndDiscover(
+	settings: OllamaExtensionSettings,
+	launcher: OllamaLauncher,
+	startable: string,
+	refresh: () => Promise<DiscoveredModel[]>,
+): Promise<StartOutcome> {
+	let stopHint: string;
+	try {
+		({ stopHint } = launcher.launch(startable));
+	} catch (error) {
+		return { kind: "launch-failed", error };
+	}
+	settings.startedOllamaStopHint = stopHint;
+	if (!(await launcher.waitUntilUp())) return { kind: "unanswered", stopHint };
+	try {
+		return { kind: "started", stopHint, models: (await refresh()).length };
+	} catch (error) {
+		return { kind: "discovery-failed", stopHint, error };
+	}
+}
+
+// The last look before launching. Short: a server that is up answers at once.
+const RECHECK_TIMEOUT_MS = 1000;
+
+export interface LoadStartDeps {
+	refresh: () => Promise<DiscoveredModel[]>;
+	/** Why startup discovery failed. */
+	startupFailure: unknown;
+	launcher: OllamaLauncher;
+	/** Called with one line just before the launch, so the wait isn't silent. */
+	beforeWait?: (line: string) => void;
+}
+
+/**
+ * The load-time start, for a saved "always": when nothing was listening at a
+ * local address and there is something to start, start it, wait, and discover
+ * again. Runs before any session exists, so it reports nothing itself - the
+ * caller holds the outcome for registerAutostart to deliver.
+ *
+ * The server is asked once more right before the launch: several pi processes
+ * may start together, or Ollama may have been starting up by itself.
+ */
+export async function startOllamaAtLoad(
+	settings: OllamaExtensionSettings,
+	{ refresh, startupFailure, launcher, beforeWait }: LoadStartDeps,
+): Promise<StartOutcome> {
+	if (!isConnectionRefused(startupFailure) || !isLoopbackUrl(settings.baseUrl)) return { kind: "none" };
+	if (loadPersistedConfig().autostart !== "always") return { kind: "none" };
+	const startable = launcher.locate();
+	if (!startable) return { kind: "none" };
+
+	const answersNow = await serverVersion(settings, { timeoutMs: RECHECK_TIMEOUT_MS }).then(
+		() => true,
+		() => false,
+	);
+	if (answersNow) {
+		try {
+			await refresh();
+			return { kind: "already-up" };
+		} catch (failure) {
+			return { kind: "already-up", failure };
+		}
+	}
+
+	beforeWait?.(
+		`Ollama isn't running at ${settings.baseUrl} - starting it ("autostart": "always") ` +
+			`and waiting for it to answer.`,
+	);
+	return launchAndDiscover(settings, launcher, startable, refresh);
+}
+
 export interface AutostartDeps {
 	refresh: () => Promise<DiscoveredModel[]>;
 	/** Why startup discovery failed, if it did. */
 	startupFailure: unknown;
 	launcher: OllamaLauncher;
+	/** What the load-time start came to. Anything but "none" means this process has had its one launch. */
+	startOutcome?: StartOutcome;
 }
 
 export function registerAutostart(
 	pi: SessionStartPi,
 	settings: OllamaExtensionSettings,
-	{ refresh, startupFailure, launcher }: AutostartDeps,
+	{ refresh, startupFailure, launcher, startOutcome = { kind: "none" } }: AutostartDeps,
 ): void {
+	let told = false;
 	pi.on?.("session_start", async (event, ctx) => {
+		// The load-time step already ran: say how it went, once, and never
+		// launch again in this process.
+		if (startOutcome.kind !== "none") {
+			if (event.reason !== "startup" || told) return;
+			told = true;
+			const message = startOutcomeMessage(startOutcome, settings, launcher);
+			if (!message) return;
+			if (ctx.hasUI !== false) ctx.ui.notify(message.text, message.type);
+			// Nothing receives a notify in print and json modes. A failure was
+			// already written to stderr while loading.
+			else if (message.type !== "error") process.stderr.write(`[pi-ollama] ${message.text}\n`);
+			return;
+		}
+
 		const offerable =
 			event.reason === "startup" &&
 			isConnectionRefused(startupFailure) &&
@@ -140,22 +279,12 @@ export function registerAutostart(
 			if (answer !== START_NOW && answer !== ALWAYS) return;
 		}
 
-		const { stopHint } = launcher.launch(startable);
-		settings.startedOllamaStopHint = stopHint;
-		if (!(await launcher.waitUntilUp())) {
-			ctx.ui.notify(
-				`Started Ollama, but it didn't answer at ${settings.baseUrl}. ` +
-					`Its output is in ${launcher.logPath}.`,
-				"error",
-			);
-			return;
-		}
-		try {
-			const models = await refresh();
-			ctx.ui.notify(`Started Ollama - ${models.length} model(s) registered. ${stopHint}`, "info");
-		} catch (e) {
-			ctx.ui.notify(`Started Ollama, but discovering models failed: ${errorText(e)}`, "error");
-		}
+		const message = startOutcomeMessage(
+			await launchAndDiscover(settings, launcher, startable, refresh),
+			settings,
+			launcher,
+		);
+		if (message) ctx.ui.notify(message.text, message.type);
 	});
 }
 

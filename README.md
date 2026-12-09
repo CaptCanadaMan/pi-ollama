@@ -183,7 +183,11 @@ If pi starts and nothing is listening at a local `OLLAMA_HOST` (localhost, `127.
 
 The choices are Start Ollama now, Always start it automatically, Not now, and Never ask again. Always and Never are remembered in `~/.pi/agent/pi-ollama.json`; delete the `"autostart"` line there to be asked again. The question is only asked in a terminal. In print and json modes, or when another program drives pi over RPC, it only starts Ollama if you've chosen Always - see [RPC mode](#when-another-program-drives-pi-rpc-mode). After a launch, `/ollama-status` repeats how to stop it.
 
-It never offers when Ollama is on another machine, or when a server is there but not answering, since a second one couldn't share its port.
+Once you've chosen Always there is nothing left to ask, so pi starts Ollama while it is still loading, before any session exists. That means it works in a brand new agent folder and with `pi --provider ollama --model <id>`: by the time pi looks for the model, Ollama is up and its models are registered. pi's start waits for Ollama to answer, up to 20 seconds, and one line on stderr says that's what it is doing. If Ollama doesn't answer in that time, pi carries on with whatever models it remembered from last time and tells you where Ollama's output went.
+
+If you start several pi processes at once, each one may try to start Ollama. Each takes one last look right before launching, which catches most of it. For the rest: on macOS a second launch just reuses the app that's already open, and on Linux the extra `ollama serve` can't bind the port and exits.
+
+It never offers when Ollama is on another machine, or when a server is there but not answering, since a second one couldn't share its port. It also only knows about the address it was given. An Ollama listening on a different port or address looks like no Ollama at all, so point `OLLAMA_HOST` (or the saved `host`) at it.
 
 ---
 
@@ -548,7 +552,7 @@ Thanks to [@TRex22](https://github.com/TRex22) for the feature request (#10).
 
 Everything above describes pi in a terminal, which is what this extension is written for. It also loads when a program starts pi with `--mode rpc`. There, pi still has a UI as far as an extension can tell: questions, notifications and status lines are forwarded to the program driving it. Nobody is sitting at a prompt though, so pi-ollama asks nothing in RPC mode and lets the config file decide.
 
-- **Ollama isn't running.** There is no offer to start it. If `"autostart": "always"` is in `~/.pi/agent/pi-ollama.json`, pi starts Ollama as it would in a terminal and sends the usual notification with the model count and how to stop it. If it's `"never"`, you get the same notice a terminal gets. With nothing saved, one notification says Ollama isn't running at that address and that setting `"autostart": "always"` in the config file will have pi start it.
+- **Ollama isn't running.** There is no offer to start it. If `"autostart": "always"` is in `~/.pi/agent/pi-ollama.json`, pi starts Ollama while it loads, as it would in a terminal, so `--provider ollama --model <id>` resolves even in a fresh agent folder. The usual notification with the model count and how to stop it arrives when the session starts. If it's `"never"`, you get the same notice a terminal gets. With nothing saved, one notification says Ollama isn't running at that address and that setting `"autostart": "always"` in the config file will have pi start it.
 - **`OLLAMA_API_KEY` is set but not approved for the host.** The key is not sent, and one notification says so. The approval can only be given in a terminal, so run pi there once with the same `OLLAMA_HOST` and key, answer Yes, and RPC sessions after that will send it.
 - **Problems in the config file** arrive as notifications, one each, the same text a terminal shows.
 - **Warm-up** sets one status when it starts, `warming gemma4:12b · reading pi's prompt` under the key `ollama-warm`, and clears it when it finishes. There is no spinner or timer, so that is two status updates per warm-up.
