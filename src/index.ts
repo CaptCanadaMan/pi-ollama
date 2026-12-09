@@ -43,7 +43,7 @@ import { OLLAMA_DEBUG, OLLAMA_DEBUG_LOG } from "./debug.js";
 import { registerThroughputStatus, type StatusPi } from "./status.js";
 import { GenerationTelemetry } from "./telemetry.js";
 import { toThinkingLevelMap, type ThinkingLevelMap } from "./thinking.js";
-import { createReadySignal, registerWarmup, type Warmup } from "./warm.js";
+import { createServerReadiness, registerWarmup, type Warmup } from "./warm.js";
 
 // ============================================================================
 // Minimal structural interfaces for the pi extension API.
@@ -197,7 +197,7 @@ export async function createExtension(pi: ExtensionAPI, deps: ExtensionDeps): Pr
 	// The one refresh path, shared by startup and /ollama-refresh: discover
 	// live, keep the list for the next startup, register it.
 	let models: DiscoveredModel[] = [];
-	const ready = createReadySignal();
+	const ready = createServerReadiness();
 	// What discovery found wrong with the named servers, last time it ran.
 	let serverIssues: ConfigIssue[] = [];
 	const refreshModels = async (): Promise<DiscoveredModel[]> => {
@@ -205,12 +205,16 @@ export async function createExtension(pi: ExtensionAPI, deps: ExtensionDeps): Pr
 		models = found.models;
 		serverIssues = found.issues;
 		registerProvider(models);
+		// Each server is ready on its own (forge #18): a named server that
+		// answered lets its pinned models warm even when the default one is down,
+		// so these are marked before the default server's failure is thrown.
+		for (const baseUrl of found.answeredServers) ready.markReady(baseUrl);
 		// The default server being down is still a failure to the callers
 		// (startup, autostart, /ollama-refresh) - but by now its cached models
 		// and any reachable pinned ones are registered.
 		if (found.defaultError !== undefined) throw found.defaultError;
 		saveCache(models);
-		ready.markReady();
+		ready.markReady(settings.baseUrl);
 		return models;
 	};
 

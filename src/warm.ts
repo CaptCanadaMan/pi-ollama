@@ -105,8 +105,8 @@ interface Pi {
 }
 
 export interface WarmupDeps {
-	/** Resolves once Ollama has answered a refresh. */
-	whenReady: () => Promise<void>;
+	/** Resolves once the Ollama server at this address has answered a refresh. */
+	whenReady: (baseUrl: string) => Promise<void>;
 	/** How long a model switch waits before warming, in case another follows. Default 2500 ms. */
 	settleMs?: number;
 }
@@ -213,7 +213,10 @@ export function registerWarmup(
 		const mine = ++requests;
 		stopOthers(model.id);
 		const promptsBefore = promptsSent;
-		await whenReady();
+		// The server this model is on: a pinned model waits for its own server,
+		// not for the default one (forge #18).
+		const target = targetFor(settings, model.baseUrl);
+		await whenReady(target.baseUrl);
 		if (waitMs > 0) await new Promise((resolve) => setTimeout(resolve, waitMs));
 		// Only the most recent request goes ahead: a later one is for another
 		// model, or for this model with a newer thinking level.
@@ -229,7 +232,6 @@ export function registerWarmup(
 		if (inFlight.has(key)) return;
 		const controller = new AbortController();
 		inFlight.set(key, { modelId: model.id, controller });
-		const target = targetFor(settings, model.baseUrl);
 		const doing = ctx.getSystemPrompt ? "reading pi's prompt" : "loading the model";
 		const stopTicker = startFooterTicker(ctx, `warming ${model.id} · ${doing}`);
 		try {
@@ -284,15 +286,39 @@ export function registerWarmup(
 	return { preloadNow: (ctx) => request(ctx.model, ctx) };
 }
 
-/**
- * "Ollama has answered": marked by every successful refresh (startup, after
- * autostart launches the server, /ollama-refresh). Warm-ups wait on it, so
- * they never race a server that isn't up yet.
- */
+/** "This has answered": waiters are released once it is marked, and it stays marked. */
 export function createReadySignal(): { markReady(): void; whenReady(): Promise<void> } {
 	let markReady!: () => void;
 	const ready = new Promise<void>((resolve) => {
 		markReady = resolve;
 	});
 	return { markReady: () => markReady(), whenReady: () => ready };
+}
+
+/**
+ * "The Ollama server at this address has answered", one signal per server
+ * (forge #18). Every refresh marks the servers it reached (startup, after
+ * autostart launches the default one, /ollama-refresh). A warm-up waits on
+ * the server its model is on, so it never races a server that isn't up yet,
+ * and a server that is down doesn't hold back a model on another one.
+ */
+export function createServerReadiness(): {
+	markReady(baseUrl: string): void;
+	whenReady(baseUrl: string): Promise<void>;
+} {
+	const servers = new Map<string, ReturnType<typeof createReadySignal>>();
+	const signalFor = (baseUrl: string) => {
+		// The same address with and without a trailing slash is one server.
+		const key = baseUrl.replace(/\/+$/, "");
+		let signal = servers.get(key);
+		if (!signal) {
+			signal = createReadySignal();
+			servers.set(key, signal);
+		}
+		return signal;
+	};
+	return {
+		markReady: (baseUrl) => signalFor(baseUrl).markReady(),
+		whenReady: (baseUrl) => signalFor(baseUrl).whenReady(),
+	};
 }

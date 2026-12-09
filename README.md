@@ -371,6 +371,7 @@ The pinned model shows up in pi's model list next to your local ones, and its re
 - If a pinned model has the same id as a local one, the pinned one is used.
 - `OLLAMA_API_KEY` is never sent to a named server. It belongs to the default server it was approved for.
 - If a named server can't be reached at startup, pi says so and uses what it last knew about that model. If your main server is the one that's down, the pinned models still load.
+- [Warm-up](#warm-up) waits for the server the model is on. A pinned model is warmed as soon as its own server has answered, even with your main server down, and a model on a server that was down is warmed after an `/ollama-refresh` that reaches it.
 
 ### Only the models you name
 

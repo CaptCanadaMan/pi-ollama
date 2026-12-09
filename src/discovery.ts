@@ -176,13 +176,20 @@ function fromShow(id: string, show: OllamaShowResponse, baseUrl?: string): Disco
  *
  * The target is the bare address: the API key belongs to the default server
  * and is never sent to a named one.
+ *
+ * `answered` is the addresses of the named servers that are up (forge #18):
+ * the ones that described a model, or said they don't have it. That holds for
+ * every model pinned there, including one whose own lookup failed and is
+ * standing on its cached entry. A server whose lookups all failed some other
+ * way (refused, timed out, an error status) is not in it.
  */
 export async function discoverPinned(
 	config: ModelConfigFile,
 	cached: DiscoveredModel[],
 	options: RequestOptions = {},
-): Promise<{ models: DiscoveredModel[]; issues: ConfigIssue[] }> {
+): Promise<{ models: DiscoveredModel[]; issues: ConfigIssue[]; answered: string[] }> {
 	const issues: ConfigIssue[] = [];
+	const answered = new Set<string>();
 	const found = await Promise.all(
 		Object.entries(config.models).map(async ([id, entry]): Promise<DiscoveredModel | undefined> => {
 			const baseUrl = serverUrlFor(config, id);
@@ -195,12 +202,14 @@ export async function discoverPinned(
 				});
 			try {
 				const show = await showModel({ baseUrl }, id, options);
+				answered.add(baseUrl);
 				if (!canChat(show)) {
 					issue(`${id} on ${baseUrl} is not a chat model - not registered`);
 					return undefined;
 				}
 				return fromShow(id, show, baseUrl);
 			} catch (e) {
+				if (e instanceof OllamaHttpError && e.status === 404) answered.add(baseUrl);
 				const fallback = cached.find((m) => m.id === id && m.baseUrl === baseUrl);
 				issue(
 					`lookup on ${baseUrl} failed (${errorText(e)}) - ${fallback ? "using the cached entry" : "not registered"}`,
@@ -209,7 +218,11 @@ export async function discoverPinned(
 			}
 		}),
 	);
-	return { models: found.filter((m): m is DiscoveredModel => m !== undefined), issues };
+	return {
+		models: found.filter((m): m is DiscoveredModel => m !== undefined),
+		issues,
+		answered: [...answered],
+	};
 }
 
 /**
@@ -222,13 +235,21 @@ export async function discoverPinned(
  * With `discover` set in the config, the default server's part is only the
  * models it names (discoverNamed), and so is the cached stand-in. A named
  * model that is pinned to another server is left to discoverPinned.
+ *
+ * `answeredServers` is discoverPinned's `answered`: the named servers that
+ * are up, whatever the default server did.
  */
 export async function discoverAll(
 	target: OllamaTarget,
 	config: ModelConfigFile,
 	cached: DiscoveredModel[],
 	options: RequestOptions = {},
-): Promise<{ models: DiscoveredModel[]; issues: ConfigIssue[]; defaultError?: unknown }> {
+): Promise<{
+	models: DiscoveredModel[];
+	issues: ConfigIssue[];
+	answeredServers: string[];
+	defaultError?: unknown;
+}> {
 	const named = config.discover?.filter((id) => !serverUrlFor(config, id));
 	const cachedDefault = cached.filter((m) => !m.baseUrl && (!named || named.includes(m.id)));
 	const live: Promise<{ models: DiscoveredModel[]; issues?: ConfigIssue[] }> = named
@@ -241,6 +262,7 @@ export async function discoverAll(
 	return {
 		models: mergePinned(fromDefault.models, pinned.models),
 		issues: [...(("issues" in fromDefault && fromDefault.issues) || []), ...pinned.issues],
+		answeredServers: pinned.answered,
 		..."error" in fromDefault && { defaultError: fromDefault.error },
 	};
 }
