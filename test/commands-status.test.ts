@@ -19,7 +19,9 @@ const gemma: DiscoveredModel = {
 // The status rows format context sizes in the host's locale ("262,144" in
 // en-US, "262 144" in en-ZA), so build the expected text the same way (GH-14).
 const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-const gemmaRow = `gemma4:26b\\s+ctx:${escapeRegExp((262144).toLocaleString())}\\s+\\[tools, vision, reasoning\\]`;
+// The fixture's 262,144 is not a size the model reported, so the row shows the
+// size this session asks for: the default cap.
+const gemmaRow = `gemma4:26b\\s+ctx:${escapeRegExp((32768).toLocaleString())}\\s+\\[tools, vision, reasoning\\]`;
 
 /** Run one command with typed args; resolve with its single notification. */
 function command(name: string, models: DiscoveredModel[], ui: object = {}, overrides = {}, ctx: object = {}) {
@@ -87,6 +89,33 @@ describe("/ollama-status", () => {
 		expect(text).toContain("1 model(s) registered");
 		expect(text).toMatch(new RegExp(gemmaRow));
 		expect(text).toContain("gemma4:26b (18.0 GB VRAM)");
+	});
+
+	it("shows the context size this session asks for on each registered model, with the model's maximum when that is larger", async () => {
+		stubLoaded([]);
+		const big = { ...gemma, contextWindowKnown: true };
+		const small = { ...gemma, id: "small:1b", contextWindow: 4096, contextWindowKnown: true };
+
+		const { text } = await statusCommand([big, small])();
+
+		expect(text).toMatch(
+			new RegExp(`^  gemma4:26b\\s+ctx:${escapeRegExp((32768).toLocaleString())} \\(max ${escapeRegExp((262144).toLocaleString())}\\)  \\[`, "m"),
+		);
+		expect(text).toMatch(new RegExp(`^  small:1b\\s+ctx:${escapeRegExp((4096).toLocaleString())}  \\[`, "m"));
+	});
+
+	it("shows the size set with /ollama-context, and the window pi has when models.json changes it", async () => {
+		stubLoaded([]);
+		const big = { ...gemma, contextWindowKnown: true };
+		const other = { ...big, id: "other:8b" };
+		const modelRegistry = {
+			find: (_provider: string, id: string) => (id === "other:8b" ? { contextWindow: 65536 } : undefined),
+		};
+
+		const { text } = await command("ollama-status", [big, other], {}, { contextLength: 8192 }, { modelRegistry })();
+
+		expect(text).toMatch(new RegExp(`^  gemma4:26b\\s+ctx:${escapeRegExp((8192).toLocaleString())} \\(max `, "m"));
+		expect(text).toMatch(new RegExp(`^  other:8b\\s+ctx:${escapeRegExp((65536).toLocaleString())} \\(max `, "m"));
 	});
 
 	it("shows the context size a loaded model is held at, when Ollama reports it", async () => {

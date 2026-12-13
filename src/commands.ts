@@ -65,14 +65,22 @@ const API_KEY_STATUS_LINES: Record<ApiKeyStatus, string | undefined> = {
 		"API key: set in OLLAMA_API_KEY but not approved for this host - not sent. Restart pi to approve it.",
 };
 
-/** One model as a row: id, context window and capability flags. */
-function formatModelRow(m: DiscoveredModel): string {
+/**
+ * One model as a row: id, the context size this session asks for, and
+ * capability flags. The model's own maximum follows when it reported one
+ * larger than that.
+ */
+function formatModelRow(m: DiscoveredModel, asked: number): string {
 	const flags = [m.tools && "tools", m.vision && "vision", m.reasoning && "reasoning"]
 		.filter(Boolean)
 		.join(", ");
+	const max =
+		m.contextWindowKnown && m.contextWindow > asked
+			? ` (max ${m.contextWindow.toLocaleString()})`
+			: "";
 	// A model pinned to a named server says which one; the rest are on the default server.
 	const server = m.baseUrl ? `  @ ${m.baseUrl}` : "";
-	return `${m.id.padEnd(32)} ctx:${m.contextWindow.toLocaleString()}  [${flags || "basic"}]${server}`;
+	return `${m.id.padEnd(32)} ctx:${asked.toLocaleString()}${max}  [${flags || "basic"}]${server}`;
 }
 
 // Called from index.ts to register all commands.
@@ -87,20 +95,25 @@ export function registerCommands(
 	hooks: PreloadCommandHooks = {},
 ): void {
 	/**
-	 * The context size this session asks for with a model loaded on the default
-	 * server: the window pi has for it (models.json can change it), else the one
-	 * registered. Undefined for a model that isn't ours, or is on another server.
+	 * The context size this session asks for with a model, which is what goes
+	 * out as num_ctx: the window pi has for it (models.json can change it), else
+	 * the one registered.
 	 */
-	const askedContext = (loadedName: string, ctx: CommandUIContext): number | undefined => {
-		const ours = getModels().find((m) => m.id === loadedName);
-		if (!ours || targetFor(settings, ours.baseUrl) !== settings) return undefined;
+	const askedContext = (m: DiscoveredModel, ctx: CommandUIContext): number => {
 		let asPiHasIt: { contextWindow?: number } | undefined;
 		try {
-			asPiHasIt = ctx.modelRegistry?.find?.("ollama", ours.id);
+			asPiHasIt = ctx.modelRegistry?.find?.("ollama", m.id);
 		} catch {
 			// A context pi has already retired throws on use; the registered size stands.
 		}
-		return asPiHasIt?.contextWindow ?? sessionContextWindow(ours, settings);
+		return asPiHasIt?.contextWindow ?? sessionContextWindow(m, settings);
+	};
+
+	/** The same, for a model loaded on the default server. Undefined if it isn't ours, or is on another server. */
+	const askedOfLoaded = (loadedName: string, ctx: CommandUIContext): number | undefined => {
+		const ours = getModels().find((m) => m.id === loadedName);
+		if (!ours || targetFor(settings, ours.baseUrl) !== settings) return undefined;
+		return askedContext(ours, ctx);
 	};
 
 	pi.registerCommand("ollama-status", {
@@ -134,7 +147,7 @@ export function registerCommands(
 				lines.push(
 					`✓ Ollama reachable — ${registered.length} model(s) registered${limited}`,
 				);
-				for (const m of registered) lines.push(`  ${formatModelRow(m)}`);
+				for (const m of registered) lines.push(`  ${formatModelRow(m, askedContext(m, ctx))}`);
 			} catch (e) {
 				ctx.ui.notify(`Ollama check failed at ${baseUrl}: ${errorText(e)}`, "error");
 				return;
@@ -148,7 +161,7 @@ export function registerCommands(
 					for (const m of running) {
 						// Only said when the sizes differ: which one holds is up to
 						// Ollama (forge #21), so this states both and judges neither.
-						const asked = m.context_length ? askedContext(m.name, ctx) : undefined;
+						const asked = m.context_length ? askedOfLoaded(m.name, ctx) : undefined;
 						const differs =
 							asked !== undefined && asked !== m.context_length
 								? ` - this session asks for ${asked.toLocaleString()}`
@@ -209,7 +222,7 @@ export function registerCommands(
 				const labelToId = new Map<string, string>();
 				const options: string[] = [];
 				for (const m of registered) {
-					const label = formatModelRow(m);
+					const label = formatModelRow(m, askedContext(m, ctx));
 					labelToId.set(label, m.id);
 					options.push(label);
 				}
