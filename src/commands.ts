@@ -8,10 +8,10 @@
 // cleanly with the TUI regardless of when it fires.
 
 import { loadPersistedConfig, savePersistedConfig } from "./config.js";
-import type { DiscoveredModel } from "./discovery.js";
+import { type DiscoveredModel, sessionContextWindow } from "./discovery.js";
 import { errorText } from "./errors.js";
 import { loadingRows, type PreloadCommandHooks, registerPreloadCommand } from "./preload-command.js";
-import { listModels, runningModels, showModel } from "./ollama-client.js";
+import { listModels, runningModels, showModel, targetFor } from "./ollama-client.js";
 import type { ApiKeyStatus, OllamaExtensionSettings } from "./settings.js";
 import {
 	formatSessionStats,
@@ -35,6 +35,10 @@ interface CommandUIContext {
 			placeholder?: string,
 			opts?: { signal?: AbortSignal; timeout?: number },
 		): Promise<string | undefined>;
+	};
+	/** pi's model registry: the models as pi has them, models.json overrides applied. */
+	modelRegistry?: {
+		find?: (provider: string, modelId: string) => { contextWindow?: number } | undefined;
 	};
 	/** Read-only session access. Optional: absent on older pi versions. */
 	sessionManager?: { getEntries?: () => unknown[] };
@@ -82,6 +86,23 @@ export function registerCommands(
 	reregisterProvider: (models: DiscoveredModel[]) => void,
 	hooks: PreloadCommandHooks = {},
 ): void {
+	/**
+	 * The context size this session asks for with a model loaded on the default
+	 * server: the window pi has for it (models.json can change it), else the one
+	 * registered. Undefined for a model that isn't ours, or is on another server.
+	 */
+	const askedContext = (loadedName: string, ctx: CommandUIContext): number | undefined => {
+		const ours = getModels().find((m) => m.id === loadedName);
+		if (!ours || targetFor(settings, ours.baseUrl) !== settings) return undefined;
+		let asPiHasIt: { contextWindow?: number } | undefined;
+		try {
+			asPiHasIt = ctx.modelRegistry?.find?.("ollama", ours.id);
+		} catch {
+			// A context pi has already retired throws on use; the registered size stands.
+		}
+		return asPiHasIt?.contextWindow ?? sessionContextWindow(ours, settings);
+	};
+
 	pi.registerCommand("ollama-status", {
 		description: "Show Ollama connection status and currently loaded models",
 		handler: async (_args, ctx) => {
@@ -125,10 +146,18 @@ export function registerCommands(
 				if (running.length > 0) {
 					lines.push(``, `Currently loaded in memory:`);
 					for (const m of running) {
-						const vram = m.size_vram
-							? ` (${(m.size_vram / 1e9).toFixed(1)} GB VRAM)`
-							: "";
-						lines.push(`  ${m.name}${vram}`);
+						// Only said when the sizes differ: which one holds is up to
+						// Ollama (forge #21), so this states both and judges neither.
+						const asked = m.context_length ? askedContext(m.name, ctx) : undefined;
+						const differs =
+							asked !== undefined && asked !== m.context_length
+								? ` - this session asks for ${asked.toLocaleString()}`
+								: "";
+						const details = [
+							m.size_vram && `${(m.size_vram / 1e9).toFixed(1)} GB VRAM`,
+							m.context_length && `context ${m.context_length.toLocaleString()}${differs}`,
+						].filter(Boolean);
+						lines.push(`  ${m.name}${details.length ? ` (${details.join(", ")})` : ""}`);
 					}
 				} else {
 					lines.push(``, `No models currently loaded in memory`);

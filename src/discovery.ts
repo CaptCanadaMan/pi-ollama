@@ -297,3 +297,19 @@ function friendlyName(id: string): string {
 		? `${capitalized} ${tag.toUpperCase()} (Ollama)`
 		: `${capitalized} (Ollama)`;
 }
+
+/**
+ * The context size this session asks Ollama for with a model: the saved
+ * preference (or the default cap), bounded by the maximum the model reported.
+ * A placeholder maximum doesn't bound it: it must not shrink what the user
+ * asked for, and if that is more than the model has, Ollama refuses the
+ * overflow and pi compacts. This is the window registered with pi, and what
+ * goes out as num_ctx.
+ */
+export function sessionContextWindow(
+	m: Pick<DiscoveredModel, "contextWindow" | "contextWindowKnown">,
+	settings: { contextLength?: number; numCtx: number },
+): number {
+	const preference = settings.contextLength ?? settings.numCtx;
+	return m.contextWindowKnown ? Math.min(m.contextWindow, preference) : preference;
+}

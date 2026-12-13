@@ -109,6 +109,11 @@ export interface RunningModel {
 	name: string;
 	size_vram?: number;
 	expires_at?: string;
+	/**
+	 * The context size the model is held at. Older Ollama versions don't report
+	 * it, and on the MLX runner it is not a limit (forge #21).
+	 */
+	context_length?: number;
 }
 
 /** The models currently loaded in memory, from /api/ps. */

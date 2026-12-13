@@ -2,15 +2,15 @@
 
 [← README](../README.md) · [Model management](model-management.md) · [Troubleshooting](reliability.md)
 
-You can use pi-ollama without creating any configuration file. It connects to a local Ollama server, discovers chat models, and uses the current Pi model selection. The slash commands are the easiest way to change everyday settings.
+You can use pi-ollama without creating any configuration file. It connects to a local Ollama server, discovers chat models, and uses the current pi model selection. The slash commands are the easiest way to change everyday settings.
 
-For a remote server, several model profiles, or a headless Pi process, edit:
+For a remote server, several model profiles, or a headless pi process, edit:
 
 ```text
 ~/.pi/agent/pi-ollama.json
 ```
 
-The file is JSON. Add fields to the existing file if you've already used `/ollama-context`, `/ollama-preload`, or `/ollama-think`: those commands save to the same place. Restart Pi after manual edits. If you set `PI_CODING_AGENT_DIR`, the config file, discovery cache and default debug log follow that directory.
+The file is JSON. Add fields to the existing file if you've already used `/ollama-context`, `/ollama-preload`, or `/ollama-think`: those commands save to the same place. Restart pi after manual edits. If you set `PI_CODING_AGENT_DIR`, the config file, discovery cache and default debug log follow that directory.
 
 Older installations using `~/.pi/agent/cache/pi-ollama-config.json` are migrated automatically. The durable file is **not** in `cache/` anymore.
 
@@ -49,7 +49,7 @@ These are illustrative model IDs and addresses. Only use exact model names retur
 | Preload on select | Per-model `warm` → saved global `warm` → `OLLAMA_NATIVE_WARM` → on |
 | Idle timeout (`keep_alive`) | Per-model `keepAlive` → saved global value → `OLLAMA_KEEP_ALIVE` → Ollama server default |
 | Unload on swap/exit | Per-model `releaseAfter` → saved global `releaseAfter` → immediate (`0`) |
-| Startup thinking level | Per-model `thinkingLevel` if supported; otherwise Pi's selection |
+| Startup thinking level | Per-model `thinkingLevel` if supported; otherwise pi's selection |
 
 The global loading values can be changed from `/ollama-preload`. When a per-model override exists, it takes precedence over that global choice.
 
@@ -64,12 +64,12 @@ A requested context length larger than the **reported** maximum for a model is c
 | `discover` | `["model:tag"]` | Restrict discovery on the default server to these exact model IDs. |
 | `warm` | `true`, `false` | Global Preload on Select setting. |
 | `keepAlive` | `"30m"`, `-1` | Global idle timeout; omitted means defer to environment/server. Usually set with `/ollama-preload`. |
-| `releaseAfter` | `0`, `"10m"`, `"keep"` | Global model-unloading behavior after leaving a used model or exiting Pi. |
+| `releaseAfter` | `0`, `"10m"`, `"keep"` | Global model-unloading behavior after leaving a used model or exiting pi. |
 | `servers` | `{ "name": {"host":"..."} }` | Named Ollama hosts for specific models. |
 | `models` | `{ "model:tag": {...} }` | Per-model settings listed below. |
 | `contextLength` | positive integer | Saved context preference; ordinarily managed by `/ollama-context`. |
 
-Other fields may be written by Pi commands, including the API-key approval fingerprint. Don't put the actual secret in this file.
+Other fields may be written by pi commands, including the API-key approval fingerprint. Don't put the actual secret in this file.
 
 ### Per-model fields
 
@@ -114,11 +114,13 @@ Normally, pi-ollama calls `/api/tags` and then `/api/show` for each model. With 
 
 Pinned named-server models are still discovered without being repeated in `discover`. `/ollama-refresh` respects the same list. An invalid or empty list is ignored, and full discovery is used instead.
 
-## Thinking overrides in Pi's models.json
+A name the server doesn't have, or one that isn't a chat model, is reported when pi starts and isn't registered. Nothing is guessed for it.
 
-The `/ollama-think` command and `thinkingLevel` preference select a *starting level*. Which values are available comes from Ollama's model capability data, unless you override them in **Pi's** `models.json`.
+## Thinking overrides in pi's models.json
 
-Some models accept their maximum native thinking behavior only when `think` is **omitted**, rather than when a named value is sent. Use the exact sentinel `"__model_default__"` in Pi's `thinkingLevelMap`:
+The `/ollama-think` command and `thinkingLevel` preference select a *starting level*. Which values are available comes from Ollama's model capability data, unless you override them in **pi's** `models.json`.
+
+Some models accept their maximum native thinking behavior only when `think` is **omitted**, rather than when a named value is sent. Use the exact sentinel `"__model_default__"` in pi's `thinkingLevelMap`:
 
 ```json
 {
@@ -136,9 +138,9 @@ Some models accept their maximum native thinking behavior only when `think` is *
 }
 ```
 
-That maps Pi's `xhigh` selection to an omitted `think` field. **It is not the same as `"off"`**, which requests `think: false` on models that support it. For a model whose Ollama `/api/show` reports no thinking capability at all, add `"reasoning": true` to the model override so Pi offers thinking controls.
+That maps pi's `xhigh` selection to an omitted `think` field. **It is not the same as `"off"`**, which requests `think: false` on models that support it. For a model whose Ollama `/api/show` reports no thinking capability at all, add `"reasoning": true` to the model override so pi offers thinking controls.
 
-Use Pi's `modelOverrides` for per-model `contextWindow` and `maxTokens` too. Keep context overrides consistent with the memory you can actually allocate on Ollama: Pi applies its overrides to the provider model, so very large overrides can change what the provider sends as `num_ctx`.
+Use pi's `modelOverrides` for per-model `contextWindow` and `maxTokens` too. Keep context overrides consistent with the memory you can actually allocate on Ollama: pi applies its overrides to the provider model, so very large overrides can change what the provider sends as `num_ctx`.
 
 Sampling and GPU settings belong in an [Ollama Modelfile](https://github.com/ollama/ollama/blob/main/docs/modelfile.mdx) using `PARAMETER`, not in `pi-ollama.json`.
 
@@ -167,7 +169,7 @@ A standard local Ollama server doesn't require an API key. `OLLAMA_API_KEY` is i
 OLLAMA_HOST=https://ollama.example.net OLLAMA_API_KEY=your-token pi
 ```
 
-On the first interactive start with a new host/key combination, Pi asks for approval. The extension saves the host and a fingerprint of the key, **not the key**. In unattended modes an unapproved key is never sent; approve it once in a terminal first. `/ollama-status` reports approval status without printing the secret.
+On the first interactive start with a new host/key combination, pi asks for approval. The extension saves the host and a fingerprint of the key, **not the key**. In unattended modes an unapproved key is never sent; approve it once in a terminal first. `/ollama-status` reports approval status without printing the secret.
 
 To stop sending a key, unset `OLLAMA_API_KEY`. To revoke the saved approval, remove `apiKeyApproval` from `pi-ollama.json`.
 
@@ -175,6 +177,6 @@ To stop sending a key, unset `OLLAMA_API_KEY`. To revoke the saved approval, rem
 
 ## Local Ollama startup
 
-If the local address refuses a connection, Pi can offer to launch Ollama on macOS or Linux. The choices are **Start now**, **Always**, **Not now**, and **Never ask again**. Always/Never are stored as `autostart`. The prompt is not shown for remote servers or for an unresponsive server that's already listening.
+If the local address refuses a connection, pi can offer to launch Ollama on macOS or Linux. The choices are **Start now**, **Always**, **Not now**, and **Never ask again**. Always/Never are stored as `autostart`. The prompt is not shown for remote servers or for an unresponsive server that's already listening.
 
 On macOS, the Ollama app is launched in the background. On Linux, a background `ollama serve` is started with a stop hint. In RPC/print/JSON modes, no question is asked; only `"autostart": "always"` enables starting it automatically.

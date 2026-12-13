@@ -22,7 +22,7 @@ const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const gemmaRow = `gemma4:26b\\s+ctx:${escapeRegExp((262144).toLocaleString())}\\s+\\[tools, vision, reasoning\\]`;
 
 /** Run one command with typed args; resolve with its single notification. */
-function command(name: string, models: DiscoveredModel[], ui: object = {}, overrides = {}) {
+function command(name: string, models: DiscoveredModel[], ui: object = {}, overrides = {}, ctx: object = {}) {
 	const handlers = new Map<string, Handler>();
 	const pi = {
 		registerCommand: (n: string, config: { handler: Handler }) => handlers.set(n, config.handler),
@@ -38,7 +38,7 @@ function command(name: string, models: DiscoveredModel[], ui: object = {}, overr
 	registerCommands(pi, settings, () => models, async () => models, () => undefined);
 	return async (args = "") => {
 		const notify = vi.fn();
-		await handlers.get(name)?.(args, { ui: { ...ui, notify } });
+		await handlers.get(name)?.(args, { ...ctx, ui: { ...ui, notify } });
 		expect(notify).toHaveBeenCalledTimes(1);
 		const [text, level] = notify.mock.calls[0] as [string, string];
 		return { text, level };
@@ -61,6 +61,18 @@ function stubServer(tags: () => Promise<Response>) {
 	);
 }
 
+/** A reachable server whose /api/ps lists these loaded models. */
+function stubLoaded(loaded: object[]) {
+	vi.stubGlobal(
+		"fetch",
+		vi.fn(async (url: string) => {
+			if (url === `${baseUrl}/api/tags`) return Response.json({ models: [] });
+			if (url === `${baseUrl}/api/ps`) return Response.json({ models: loaded });
+			return new Response("unexpected request", { status: 599 });
+		}),
+	);
+}
+
 afterEach(() => {
 	vi.unstubAllGlobals();
 });
@@ -75,6 +87,85 @@ describe("/ollama-status", () => {
 		expect(text).toContain("1 model(s) registered");
 		expect(text).toMatch(new RegExp(gemmaRow));
 		expect(text).toContain("gemma4:26b (18.0 GB VRAM)");
+	});
+
+	it("shows the context size a loaded model is held at, when Ollama reports it", async () => {
+		stubLoaded([{ name: "qwen3.8:latest", size_vram: 9.1e9, context_length: 32768 }]);
+
+		const { text } = await statusCommand([gemma])();
+
+		expect(text).toContain(`  qwen3.8:latest (9.1 GB VRAM, context ${(32768).toLocaleString()})`);
+	});
+
+	it("leaves the context size out when Ollama doesn't report it", async () => {
+		stubLoaded([{ name: "gemma4:26b", size_vram: 18e9 }, { name: "tiny:1b" }]);
+
+		const { text } = await statusCommand([gemma])();
+
+		expect(text).toMatch(/^  gemma4:26b \(18\.0 GB VRAM\)$/m);
+		expect(text).toMatch(/^  tiny:1b$/m);
+	});
+
+	it("says when a registered model is loaded at a different size from the one this session asks for", async () => {
+		stubLoaded([
+			{ name: "gemma4:26b", size_vram: 18e9, context_length: 2048 },
+			{ name: "qwen3.8:latest", context_length: 4096 },
+		]);
+		const asked = { ...gemma, contextWindow: 32768 };
+
+		const { text } = await statusCommand([asked])();
+
+		expect(text).toContain(
+			`  gemma4:26b (18.0 GB VRAM, context ${(2048).toLocaleString()} - this session asks for ${(32768).toLocaleString()})`,
+		);
+		// Not one of ours: just its size.
+		expect(text).toMatch(new RegExp(`^  qwen3\\.8:latest \\(context ${escapeRegExp((4096).toLocaleString())}\\)$`, "m"));
+	});
+
+	it("says nothing more when a registered model is loaded at the size this session asks for", async () => {
+		stubLoaded([{ name: "gemma4:26b", context_length: 32768 }]);
+
+		const { text } = await statusCommand([{ ...gemma, contextWindow: 32768 }])();
+
+		expect(text).toMatch(new RegExp(`^  gemma4:26b \\(context ${escapeRegExp((32768).toLocaleString())}\\)$`, "m"));
+	});
+
+	it("doesn't compare a model pinned to another server with what the default server has loaded", async () => {
+		stubLoaded([{ name: "gemma4:26b", context_length: 2048 }]);
+		const pinned = { ...gemma, contextWindow: 32768, baseUrl: "http://10.0.0.5:11434" };
+
+		const { text } = await statusCommand([pinned])();
+
+		expect(text).toMatch(new RegExp(`^  gemma4:26b \\(context ${escapeRegExp((2048).toLocaleString())}\\)$`, "m"));
+	});
+
+	it("compares against the size set with /ollama-context, bounded by what the model reported", async () => {
+		stubLoaded([
+			{ name: "gemma4:26b", context_length: 32768 },
+			{ name: "small:1b", context_length: 4096 },
+		]);
+		const small = { ...gemma, id: "small:1b", contextWindow: 4096, contextWindowKnown: true };
+
+		const { text } = await command("ollama-status", [gemma, small], {}, { contextLength: 8192 })();
+
+		expect(text).toContain(
+			`  gemma4:26b (context ${(32768).toLocaleString()} - this session asks for ${(8192).toLocaleString()})`,
+		);
+		expect(text).toMatch(new RegExp(`^  small:1b \\(context ${escapeRegExp((4096).toLocaleString())}\\)$`, "m"));
+	});
+
+	it("compares against the window pi has for the model when models.json changes it", async () => {
+		stubLoaded([{ name: "gemma4:26b", context_length: 32768 }]);
+		const modelRegistry = {
+			find: (provider: string, id: string) =>
+				provider === "ollama" && id === "gemma4:26b" ? { contextWindow: 65536 } : undefined,
+		};
+
+		const { text } = await command("ollama-status", [gemma], {}, {}, { modelRegistry })();
+
+		expect(text).toContain(
+			`  gemma4:26b (context ${(32768).toLocaleString()} - this session asks for ${(65536).toLocaleString()})`,
+		);
 	});
 
 	it("reports what Ollama said when it answers with an error", async () => {

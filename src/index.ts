@@ -23,7 +23,13 @@
 //   OLLAMA_NATIVE_THROUGHPUT     - tok/s telemetry. On by default; 0 switches it off
 
 import { loadSettings, type OllamaExtensionSettings } from "./settings.js";
-import { discoverAll, loadCache, saveCache, type DiscoveredModel } from "./discovery.js";
+import {
+	discoverAll,
+	loadCache,
+	saveCache,
+	sessionContextWindow,
+	type DiscoveredModel,
+} from "./discovery.js";
 import { type ConfigIssue, emptyModelConfig } from "./model-config.js";
 import { streamOllama } from "./provider.js";
 import { registerApiKeyApproval } from "./api-key-approval.js";
@@ -299,17 +305,8 @@ export function toProviderModel(
 	settings: OllamaExtensionSettings,
 ): ProviderModel {
 	// The registered contextWindow drives both the wire request (num_ctx) AND
-	// pi's UI context-usage counter. Compute the effective value once here so
-	// both views stay consistent. Resolution:
-	// Use the saved preference (or default cap), bounded by this model's
-	// discovered maximum. Keep the preference unchanged for model switches.
-	// The bound only applies to a maximum the model reported: a placeholder
-	// window must not shrink what the user asked for. If that turns out to be
-	// more than the model has, Ollama refuses the overflow and pi compacts.
-	const preference = settings.contextLength ?? settings.numCtx;
-	const effectiveContextWindow = m.contextWindowKnown
-		? Math.min(m.contextWindow, preference)
-		: preference;
+	// pi's UI context-usage counter, so it is computed once, here.
+	const effectiveContextWindow = sessionContextWindow(m, settings);
 	// The model's own thinking values drive pi's level picker and the `think`
 	// value on the wire (gh#13). Absent = legacy on/off for every level.
 	const thinkingLevelMap = toThinkingLevelMap(m.thinking);

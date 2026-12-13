@@ -25,7 +25,10 @@ import { setFooterStatus, type StatusContext } from "./status.js";
 
 type WarmModel = PiModel;
 
-interface WarmContext extends StatusContext {
+interface WarmContext extends Omit<StatusContext, "ui"> {
+	ui?: StatusContext["ui"] & {
+		notify?: (message: string, type?: "info" | "warning" | "error") => void;
+	};
 	model?: WarmModel;
 	/** pi's current thinking level ("off" or a level name). */
 	thinkingLevel?: string;
@@ -197,12 +200,57 @@ export function registerWarmup(
 		}
 	};
 
-	/** Remember the model as ours to release, but only if we can see it wasn't loaded already. */
-	const claimIfNotLoaded = async (model: WarmModel, target: OllamaTarget) => {
+	// The context-size notices already shown, so each is said once a session.
+	const saidSizes = new Set<string>();
+
+	/**
+	 * Ollama can hold a model at a different context size from the one a request
+	 * asks for (forge #21). Seen on 0.40.22: a llama.cpp model was loaded again
+	 * at the new size, taking it from whoever loaded it first; an MLX model kept
+	 * its reported size and read a longer prompt anyway. Which happens is
+	 * Ollama's call, so this only says the sizes differ, once, and nothing waits on it.
+	 */
+	const saySizeDiffers = (
+		ctx: WarmContext,
+		model: WarmModel,
+		target: OllamaTarget,
+		loadedAt: number | undefined,
+		asking: number | undefined,
+	) => {
+		if (!loadedAt || !asking || loadedAt === asking) return;
+		const key = JSON.stringify([target.baseUrl, model.id, loadedAt, asking]);
+		if (saidSizes.has(key)) return;
+		saidSizes.add(key);
+		try {
+			if (ctx.hasUI === false) return;
+			ctx.ui?.notify?.(
+				`${model.id} is loaded in Ollama with a context size of ${loadedAt.toLocaleString()}, and pi is about to ask for ${asking.toLocaleString()}. ` +
+					"Ollama may load the model again at the new size, which interrupts anything else using it, or keep the size it has. " +
+					"/ollama-context changes the size pi asks for.",
+				"info",
+			);
+		} catch {
+			// Display is best-effort.
+		}
+	};
+
+	/**
+	 * One look at what the server has loaded, before the warm-up loads anything.
+	 * Remembers the model as ours to release, but only if we can see it wasn't
+	 * loaded already; and if it was, at another context size, says so.
+	 */
+	const checkLoaded = async (
+		model: WarmModel,
+		target: OllamaTarget,
+		ctx: WarmContext,
+		asking: number | undefined,
+	) => {
 		if (loadedUnused.has(model.id)) return;
 		try {
 			const running = await runningModels(target);
-			if (!running.some((m) => m.name === model.id)) loadedUnused.set(model.id, target);
+			const loaded = running.find((m) => m.name === model.id);
+			if (!loaded) loadedUnused.set(model.id, target);
+			else saySizeDiffers(ctx, model, target, loaded.context_length, asking);
 		} catch {
 			// Can't tell: leave it alone rather than unload someone else's model.
 		}
@@ -235,7 +283,8 @@ export function registerWarmup(
 		const doing = ctx.getSystemPrompt ? "reading pi's prompt" : "loading the model";
 		const stopTicker = startFooterTicker(ctx, `warming ${model.id} · ${doing}`);
 		try {
-			await claimIfNotLoaded(model, target);
+			const asking = (body as { options?: { num_ctx?: number } }).options?.num_ctx;
+			await checkLoaded(model, target, ctx, asking);
 			await loadModel(target, body, { timeoutMs: WARM_TIMEOUT_MS, signal: controller.signal });
 		} catch (e) {
 			// Best-effort: the first real turn loads the model anyway, and reports
