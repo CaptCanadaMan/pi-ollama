@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/banner.webp" alt="pi-ollama banner" width="100%">
+</p>
+
 # pi-ollama
 
 **Local-first Ollama support for the [Pi coding agent](https://github.com/earendil-works/pi).**
